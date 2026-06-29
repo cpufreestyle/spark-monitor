@@ -55,9 +55,16 @@ def get_ssh_client():
     with ssh_lock:
         if ssh_client is not None:
             try:
-                ssh_client.exec_command("echo ok", timeout=5)
-                return ssh_client
+                transport = ssh_client.get_transport()
+                if transport is not None and transport.is_active():
+                    return ssh_client
+                ssh_client.close()
+                ssh_client = None
             except Exception:
+                try:
+                    ssh_client.close()
+                except Exception:
+                    pass
                 ssh_client = None
 
         client = paramiko.SSHClient()
@@ -289,7 +296,12 @@ def collect_loop():
                 cache["last_error"] = str(e)[:200]
             print(f"[COLLECT] ERROR: {e}", flush=True)
             global ssh_client
-            ssh_client = None
+            if ssh_client:
+                try:
+                    ssh_client.close()
+                except Exception:
+                    pass
+                ssh_client = None
 
         time.sleep(COLLECT_INTERVAL)
 
@@ -300,6 +312,10 @@ def model_status_loop():
     while True:
         try:
             models = load_models_config()
+            if not models:
+                time.sleep(10)
+                continue
+
             client = get_ssh_client()
 
             updated_models = []
@@ -329,15 +345,6 @@ def model_status_loop():
                 model_status = {
                     **model,
                     "status": "running" if is_running else "stopped",
-                }
-                stdin, stdout, stderr = client.exec_command(cmd, timeout=10)
-                output = stdout.read().decode().strip()
-                is_running = len(output) > 0
-
-                model_status = {
-                    **model,
-                    "status": "running" if is_running else "stopped",
-                    "pid": output if is_running else None,
                 }
                 updated_models.append(model_status)
 
@@ -626,11 +633,11 @@ function updateSystemData(data, info) {
     document.getElementById('gpu-util-bar').style.width = (g.util||0)+'%';
     document.getElementById('gpu-util-bar').className = 'bar-fill '+barClass(g.util||0);
     // 用系统内存代替 GPU 显存（GB10 集成 GPU 共享系统内存）
-    const m = data.mem||{};
-    if(m.used!==undefined && m.total!==undefined){
-        const memUsedGB = (m.used/1024).toFixed(1);
-        const memTotalGB = (m.total/1024).toFixed(1);
-        document.getElementById('gpu-mem-util').textContent = intFmt(m.percent);
+    const sysMem = data.mem||{};
+    if(sysMem.used!==undefined && sysMem.total!==undefined){
+        const memUsedGB = (sysMem.used/1024).toFixed(1);
+        const memTotalGB = (sysMem.total/1024).toFixed(1);
+        document.getElementById('gpu-mem-util').textContent = intFmt(sysMem.percent);
         document.getElementById('gpu-mem').textContent = memUsedGB+' GB / '+memTotalGB+' GB';
     }else{
         document.getElementById('gpu-mem-util').textContent = intFmt(g.mem_util);
@@ -645,12 +652,12 @@ function updateSystemData(data, info) {
     document.getElementById('load-bar').className = 'bar-fill '+barClass(lp);
     document.getElementById('uptime').textContent = '⏱ '+(data.uptime||'—');
 
-    const m = data.mem||{};
-    document.getElementById('mem-used').textContent = fmt(m.used/1024,1);
-    document.getElementById('mem-total').textContent = fmt(m.total/1024,1)+' GB';
-    document.getElementById('mem-pct').textContent = fmt(m.percent,1);
-    document.getElementById('mem-bar').style.width = (m.percent||0)+'%';
-    document.getElementById('mem-bar').className = 'bar-fill '+barClass(m.percent||0);
+    const mem = data.mem||{};
+    document.getElementById('mem-used').textContent = fmt(mem.used/1024,1);
+    document.getElementById('mem-total').textContent = fmt(mem.total/1024,1)+' GB';
+    document.getElementById('mem-pct').textContent = fmt(mem.percent,1);
+    document.getElementById('mem-bar').style.width = (mem.percent||0)+'%';
+    document.getElementById('mem-bar').className = 'bar-fill '+barClass(mem.percent||0);
 
     const d = data.disk||{};
     document.getElementById('disk-pct').textContent = d.percent;
