@@ -1,0 +1,30 @@
+{
+  "comment": "Spark 服务器可用模型配置 - 在监控面板中切换",
+  "models": [
+    {
+      "id": "aeon-qwen3-27b",
+      "name": "AEON Qwen3.6-27B (NVFP4)",
+      "description": "Qwen3.6 27B 非审查多模态模型，NVFP4 量化",
+      "model_path": "/models/aeon/Qwen3.6-27B-AEON-NVFP4",
+      "huggingface_repo": "AEON-7/Qwen3.6-27B-AEON-Ultimate-Uncensored-Multimodal-NVFP4-MTP-XS",
+      "launch_cmd": "python3 -m vllm.entrypoints.api_server --model /models/aeon/Qwen3.6-27B-AEON-NVFP4 --port 8000 --gpu-memory-util 0.9",
+      "stop_cmd": "pkill -f 'vllm.entrypoints.api_server'",
+      "port": 8000,
+      "status_cmd": "curl -s http://localhost:8000/health 2>/dev/null | grep -q OK && echo running || echo stopped"
+    },
+    {
+      "id": "llama3-70b",
+      "name": "Llama 3.3 70B (FP16)",
+      "description": "Meta Llama 3.3 70B 指令微调版",
+      "model_path": "/models/meta/Llama-3.3-70B-Instruct",
+      "huggingface_repo": "meta-llama/Llama-3.3-70B-Instruct",
+      "launch_cmd": "python3 -m vllm.entrypoints.api_server --model /models/meta/Llama-3.3-70B-Instruct --port 8001 --gpu-memory-util 0.9",
+      "stop_cmd": "pkill -f 'port 8001'",
+      "port": 8001,
+      "status_cmd": "curl -s http://localhost:8001/health 2>/dev/null | grep -q OK && echo running || echo stopped"
+    }
+  ],
+  "default_model": "aeon-qwen3-27b",
+  "vllm_path": "/home/nvdspk01/miniconda3/envs/vllm/bin/vllm",
+  "models_base_dir": "/models"
+}
