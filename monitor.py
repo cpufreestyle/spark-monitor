@@ -113,9 +113,12 @@ OUT=$(mktemp)
   echo "===DISK==="
   df -h / | tail -1
   echo "===GPU==="
-  nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw --format=csv,noheader 2>/dev/null
+  # 主机视角（GB10 统一内存 memory 字段可能 N/A）
+  nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,utilization.memory,power.draw --format=csv,noheader 2>/dev/null
+  echo "===GPU_MEM==="
+  # 容器内视角（能正确看到显存占用）
+  docker exec aeon-qwen nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader 2>/dev/null || echo 'container_not_running'
   echo "===GPU_PROCS==="
-  nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>/dev/null
   echo "===THERMAL==="
   for z in /sys/class/thermal/thermal_zone*/temp; do echo "$z $(cat $z 2>/dev/null)"; done | head -8
   echo "===TOP==="
