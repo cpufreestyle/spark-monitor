@@ -20,13 +20,13 @@ from datetime import datetime
 import paramiko
 
 # ============ 配置 ============
-SSH_HOST = "73.237.141.115"
-SSH_PORT = 1919
-SSH_USER = "nvdspk01"
-SSH_PASS = "***REMOVED-LEAKED-PASSWORD***"
+SSH_HOST = os.environ.get("SPARK_SSH_HOST", "73.237.141.115")
+SSH_PORT = int(os.environ.get("SPARK_SSH_PORT", "1919"))
+SSH_USER = os.environ.get("SPARK_SSH_USER", "nvdspk01")
+SSH_PASS = os.environ.get("SPARK_SSH_PASS", "***REMOVED-LEAKED-PASSWORD***")
 COLLECT_INTERVAL = 3
-HTTP_PORT = 8888
-MODELS_CONFIG = os.path.expanduser("~/.qclaw/workspace/spark-monitor/config/models.json")
+HTTP_PORT = int(os.environ.get("SPARK_HTTP_PORT", "8888"))
+MODELS_CONFIG = os.environ.get("SPARK_MODELS_CONFIG", os.path.expanduser("~/.qclaw/workspace/spark-monitor/config/models.json"))
 
 # ============ 全局状态 ============
 cache = {
@@ -372,7 +372,7 @@ def model_status_loop():
                             f"docker ps --filter name={container} --format '{{{{.Names}}}}' 2>/dev/null",
                             timeout=5
                         )
-                        container_running = container in docker_check
+                        container_running = container in docker_check.strip()
 
                         # API check: vLLM /v1/models returns JSON with 'data'
                         api_ok = False
@@ -386,7 +386,7 @@ def model_status_loop():
                             except Exception:
                                 pass
 
-                        backend_statuses[b_name] = container_running and (api_ok or True)  # container running = active
+                        backend_statuses[b_name] = container_running and api_ok
                     except Exception:
                         backend_statuses[b_name] = False
 
@@ -438,8 +438,9 @@ def litellm_status_loop():
 
             if litellm_running:
                 try:
+                    # LiteLLM 关闭了认证，不需要 Authorization header
                     health_raw = ssh_exec(
-                        "curl -s -m 5 -H 'Authorization: Bearer sk-litellm-master' http://127.0.0.1:4000/health 2>/dev/null",
+                        "curl -s -m 5 http://127.0.0.1:4000/health 2>/dev/null",
                         timeout=8
                     )
                     health = json.loads(health_raw)
@@ -450,7 +451,7 @@ def litellm_status_loop():
 
                 try:
                     models_raw = ssh_exec(
-                        "curl -s -m 5 -H 'Authorization: Bearer sk-litellm-master' http://127.0.0.1:4000/v1/models 2>/dev/null",
+                        "curl -s -m 5 http://127.0.0.1:4000/v1/models 2>/dev/null",
                         timeout=8
                     )
                     models_data = json.loads(models_raw)
@@ -477,7 +478,7 @@ def restart_litellm() -> dict:
     """重启 LiteLLM"""
     try:
         ssh_exec("pkill -f 'litellm --config' 2>/dev/null; sleep 2", timeout=10)
-        ssh_exec("nohup litellm --config /tmp/litellm_config.yaml --port 4000 > /tmp/litellm.log 2>&1 &", timeout=10)
+        ssh_exec("nohup /home/nvdspk01/miniconda3/bin/litellm --config /tmp/litellm_config.yaml --port 4000 --host 0.0.0.0 > /tmp/litellm.log 2>&1 &", timeout=10)
         return {"success": True, "message": "LiteLLM 正在重启..."}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -486,8 +487,15 @@ def restart_litellm() -> dict:
 def restart_vllm() -> dict:
     """重启 vLLM Docker 容器"""
     try:
-        ssh_exec("docker restart qwen36-27b 2>&1", timeout=15)
-        return {"success": True, "message": "vLLM 容器正在重启（约 3-5 分钟加载模型）..."}
+        # 先查当前运行的容器名
+        containers = ssh_exec("docker ps --format '{{.Names}}' 2>/dev/null", timeout=5)
+        running = [c.strip() for c in containers.splitlines() if c.strip()]
+        if not running:
+            return {"success": False, "error": "没有运行中的 vLLM 容器"}
+        # 重启第一个找到的
+        container = running[0]
+        ssh_exec(f"docker restart {container} 2>&1", timeout=15)
+        return {"success": True, "message": f"vLLM 容器 {container} 正在重启（约 3-5 分钟加载模型）..."}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -509,14 +517,19 @@ def get_service_log(service: str, lines: int = 20) -> dict:
 
 
 def test_inference(prompt: str, model: str = "qwen36-nvfp4") -> dict:
-    """在服务器上测试推理"""
+    """在服务器上测试推理（通过 LiteLLM 端口 4000）"""
     try:
-        cmd = f"""curl -s -m 30 http://127.0.0.1:8001/v1/chat/completions \
-          -H 'Content-Type: application/json' \
-          -d '{{"model":"nvidia__Qwen3.6-27B-NVFP4","messages":[{{"role":"user","content":"{prompt}"}}],"max_tokens":100}}'
-        """
+        # 转义 prompt 中的特殊字符
+        safe_prompt = prompt.replace("'", "'\\''")
+        cmd = (
+            f"curl -s -m 30 http://127.0.0.1:4000/v1/chat/completions "
+            f"-H 'Content-Type: application/json' "
+            f"-d '{{\"model\":\"{model}\",\"messages\":[{{\"role\":\"user\",\"content\":\"{safe_prompt}\"}}],\"max_tokens\":100}}'"
+        )
         raw = ssh_exec(cmd, timeout=35)
         data = json.loads(raw)
+        if "error" in data:
+            return {"success": False, "error": data["error"]}
         text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
         usage = data.get("usage", {})
         return {
@@ -544,14 +557,11 @@ def start_model(model_id: str, backend: str = None) -> dict:
 
     backend_cfg = backends[backend]
     try:
-        for b_name, b_cfg in backends.items():
-            try:
-                ssh_exec(b_cfg.get("stop_cmd", "true"), timeout=5)
-            except Exception:
-                pass
-
-        launch_cmd = f"nohup {backend_cfg['launch_cmd']} > /tmp/{model_id}-{backend}.log 2>&1 &"
-        ssh_exec(launch_cmd, timeout=10)
+        # Docker launch_cmd 本身就是 docker run -d，不需要 nohup
+        launch_cmd = backend_cfg['launch_cmd']
+        if not launch_cmd.startswith("docker run"):
+            launch_cmd = f"nohup {launch_cmd} > /tmp/{model_id}-{backend}.log 2>&1 &"
+        ssh_exec(launch_cmd, timeout=15)
         return {"success": True, "message": f"Model {model_id} starting with {backend}...", "backend": backend}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -605,9 +615,11 @@ def switch_model(model_id: str, backend: str = None) -> dict:
 
         time.sleep(2)
         target_cfg = target_backends[backend]
-        log_file = f"/tmp/{model_id}-{backend}.log"
-        launch_cmd = f"nohup {target_cfg['launch_cmd']} > {log_file} 2>&1 &"
-        ssh_exec(launch_cmd, timeout=10)
+        launch_cmd = target_cfg['launch_cmd']
+        if not launch_cmd.startswith("docker run"):
+            log_file = f"/tmp/{model_id}-{backend}.log"
+            launch_cmd = f"nohup {launch_cmd} > {log_file} 2>&1 &"
+        ssh_exec(launch_cmd, timeout=15)
         return {"success": True, "message": f"Switching to {model_id} ({backend})...", "backend": backend}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -941,7 +953,7 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
         <div style="margin-top:16px; padding-top:12px; border-top:1px solid rgba(60,60,90,0.2);">
             <div class="card-title">🧪 推理测试</div>
             <div class="inference-box">
-                <input class="inference-input" id="infer-prompt" placeholder="输入测试 prompt..." value="reply PONG" onkeydown="if(event.key==='Enter')testInference()">
+                <input class="inference-input" id="infer-prompt" placeholder="输入测试 prompt..." value="reply PONG" onkeydown="if(event.key==='Enter')testInference()" maxlength="500">
                 <button class="btn btn-start" onclick="testInference()">发送</button>
             </div>
             <div id="infer-result" style="display:none;"></div>
@@ -1403,11 +1415,13 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
 class ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    # 防止慢客户端占用连接
+    timeout = 30
 
 
 def main():
     print("=" * 60, flush=True)
-    print("  Spark 服务器监控 v2.0 (GPU修复 + LiteLLM + 服务管理)", flush=True)
+    print("  Spark 服务器监控 v2.1 (Bug修复 + 安全增强)", flush=True)
     print("=" * 60, flush=True)
     print(f"  采集间隔: {COLLECT_INTERVAL}s | HTTP: {HTTP_PORT}", flush=True)
     print(f"  目标: {SSH_HOST}:{SSH_PORT}", flush=True)
