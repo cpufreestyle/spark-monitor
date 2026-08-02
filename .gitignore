@@ -1,0 +1,11 @@
+# 环境变量（含敏感凭据）
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 备份文件
+*.bak
+*.bak2

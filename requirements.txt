@@ -1,0 +1,4 @@
+# Spark Monitor - Python Dependencies
+paramiko>=3.0.0
+requests>=2.28.0
+pytest>=7.0.0
