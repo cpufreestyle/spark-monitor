@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.user.spark-monitor</string>
+    
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/a1-6/Library/Application Support/QClaw/python/bin/python3.11</string>
+        <string>/Users/a1-6/.qclaw/workspace/spark-monitor/monitor.py</string>
+    </array>
+    
+    <key>RunAtLoad</key>
+    <true/>
+    
+    <key>KeepAlive</key>
+    <true/>
+    
+    <key>StandardOutPath</key>
+    <string>/tmp/spark-monitor.log</string>
+    
+    <key>StandardErrorPath</key>
+    <string>/tmp/spark-monitor-error.log</string>
+    
+    <key>WorkingDirectory</key>
+    <string>/Users/a1-6/.qclaw/workspace/spark-monitor</string>
+    
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/a1-6/.pyenv/shims:/Users/a1-6/.pyenv/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
