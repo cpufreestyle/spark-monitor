@@ -34,8 +34,10 @@ cd spark-monitor
 # 安装依赖
 pip install -r requirements.txt
 
-# 配置 SSH 连接（编辑 monitor.py）
-# 修改 SSH_HOST, SSH_USER, SSH_PASS
+# 配置 SSH 连接
+cp .env.example .env
+# 编辑 .env，填写 SPARK_SSH_HOST / SPARK_SSH_PORT / SPARK_SSH_USER / SPARK_SSH_PASS
+# 注意：凭据禁止硬编码到代码或提交到仓库
 ```
 
 ### 启动监控服务
@@ -122,19 +124,16 @@ open <INTERNAL_URL_REMOVED>
 
 ### 配置
 
-编辑 `monitor.py`：
-```python
-SSH_HOST = "73.237.141.115"  # Spark 服务器地址
-SSH_PORT = 22
-SSH_USER = "root"
-SSH_PASS = "your_password"
-
-# 模型配置
-MODELS_CONFIG = {
-    "vLLM": {"port": 4000, "start_cmd": "bash ~/start_vllm.sh"},
-    "SGLang": {"port": 4001, "start_cmd": "bash ~/start_sglang.sh"},
-}
+通过 `.env` 文件配置（参考 `.env.example`）：
+```bash
+SPARK_SSH_HOST=your.server.ip   # Spark 服务器地址
+SPARK_SSH_PORT=22
+SPARK_SSH_USER=your_user
+SPARK_SSH_PASS=your_password
+SPARK_HTTP_PORT=8888            # 监控面板端口
 ```
+
+模型配置位于 `config/models.json`（含各模型的 vLLM/SGLang 启动命令与端口）。
 
 ---
 
@@ -169,7 +168,7 @@ python3 -m sglang.launch_server \
 # ~/.codex/config.toml
 model_provider = "custom"
 model = "Qwen3.6-27B"
-base_url = "http://73.237.141.115:4000/v1"
+base_url = "http://<SPARK_SSH_HOST>:4000/v1"
 wire_api = "responses"
 ```
 
@@ -177,7 +176,7 @@ wire_api = "responses"
 ```toml
 model_provider = "custom"
 model = "Qwen3.6-27B"
-base_url = "http://73.237.141.115:4001/v1"
+base_url = "http://<SPARK_SSH_HOST>:4001/v1"
 wire_api = "responses"
 ```
 
@@ -188,8 +187,11 @@ wire_api = "responses"
 ```
 spark-monitor/
 ├── monitor.py              # GPU 监控服务
-├── models.json             # 模型配置
-├── README.md               # 本文件
+├── engine_switcher.py      # 独立引擎切换面板（端口 8889）
+├── ssh_utils.py            # 共享 SSH 连接管理（.env 凭据加载）
+├── .env.example            # 环境变量配置模板
+├── config/
+│   └── models.json         # 模型配置（双后端启动命令）
 ├── scripts/                # 双引擎管理脚本
 │   ├── auto_deploy_dual_engine.sh
 │   ├── setup_ccswitch_dual_engine.py
@@ -207,8 +209,8 @@ spark-monitor/
 ### 问题 1: 无法连接 Spark 服务器
 
 **解决：**
-1. 检查 `monitor.py` 中的 SSH 配置
-2. 测试 SSH 连接：`ssh root@73.237.141.115`
+1. 检查 `.env` 中的 SSH 配置（`SPARK_SSH_*`）
+2. 测试 SSH 连接：`ssh your_user@your.server.ip`
 3. 检查防火墙设置
 
 ### 问题 2: 双引擎启动失败

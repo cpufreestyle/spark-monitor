@@ -1,0 +1,179 @@
+"""
+共享 SSH 连接管理模块
+- 凭据统一从 .env / 环境变量读取（SPARK_SSH_*，禁止硬编码）
+- 提供带重试、指数退避、熔断器的连接管理 get_ssh_client / ssh_exec
+- 供 monitor.py / engine_switcher.py / install 脚本复用
+"""
+
+import os
+import threading
+import time
+
+import paramiko
+
+# ============ .env 加载 ============
+def _load_dotenv():
+    """从项目根目录 .env 文件加载环境变量（不覆盖已有）"""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(env_path):
+        return
+    with open(env_path, "r") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" in line:
+                key, _, val = line.partition("=")
+                key, val = key.strip(), val.strip()
+                if key and key not in os.environ:
+                    os.environ[key] = val
+
+_load_dotenv()
+
+# ============ 配置 ============
+SSH_HOST = os.environ.get("SPARK_SSH_HOST", "")
+SSH_PORT = int(os.environ.get("SPARK_SSH_PORT", "22"))
+SSH_USER = os.environ.get("SPARK_SSH_USER", "")
+SSH_PASS = os.environ.get("SPARK_SSH_PASS", "")
+
+# 连接对象与互斥锁
+ssh_client = None
+ssh_lock = threading.Lock()
+
+# SSH 连接状态跟踪
+ssh_state = {
+    "status": "disconnected",     # connected / reconnecting / disconnected / circuit_open
+    "consecutive_failures": 0,
+    "last_success": 0,
+    "last_failure": 0,
+    "last_error": "",
+    "circuit_open_until": 0,       # 熔断器打开截止时间
+}
+SSH_MAX_RETRIES = 3               # 单次调用最大重试次数
+SSH_BACKOFF_BASE = 2              # 指数退避基数(秒)
+SSH_CIRCUIT_THRESHOLD = 10        # 连续失败N次后触发熔断
+SSH_CIRCUIT_COOLDOWN = 60         # 熔断冷却时间(秒)
+
+# 告警回调（由 monitor.py 注入 send_alert，避免循环依赖）
+_alert_hook = None
+
+
+def set_alert_hook(fn):
+    """注册告警回调，熔断等严重事件发生时调用"""
+    global _alert_hook
+    _alert_hook = fn
+
+
+# ============ SSH 连接管理 ============
+def _reset_ssh(reason: str = ""):
+    """安全关闭并重置 SSH 连接"""
+    global ssh_client
+    with ssh_lock:
+        if ssh_client:
+            try:
+                ssh_client.close()
+            except Exception:
+                pass
+            ssh_client = None
+    if reason:
+        print(f"[SSH] 连接重置: {reason}", flush=True)
+
+
+def get_ssh_client():
+    global ssh_client
+    now = time.time()
+
+    # 熔断器检查：连续失败过多时暂停连接尝试
+    if ssh_state["consecutive_failures"] >= SSH_CIRCUIT_THRESHOLD:
+        if now < ssh_state["circuit_open_until"]:
+            raise ConnectionError(
+                f"SSH 熔断中（连续{ssh_state['consecutive_failures']}次失败），"
+                f"等待 {int(ssh_state['circuit_open_until'] - now)}s 后重试"
+            )
+        else:
+            # 熔断冷却结束，允许半开尝试
+            ssh_state["status"] = "reconnecting"
+
+    with ssh_lock:
+        if ssh_client is not None:
+            try:
+                transport = ssh_client.get_transport()
+                if transport is not None and transport.is_active():
+                    return ssh_client
+                ssh_client.close()
+                ssh_client = None
+            except Exception:
+                try:
+                    ssh_client.close()
+                except Exception:
+                    pass
+                ssh_client = None
+
+        # 重试连接（指数退避）
+        last_err = None
+        for attempt in range(SSH_MAX_RETRIES):
+            try:
+                client = paramiko.SSHClient()
+                client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                client.connect(
+                    hostname=SSH_HOST,
+                    port=SSH_PORT,
+                    username=SSH_USER,
+                    password=SSH_PASS,
+                    timeout=15,
+                    banner_timeout=30,
+                    auth_timeout=30,
+                    allow_agent=False,
+                    look_for_keys=False,
+                )
+                # 设置 TCP keepalive 防止空闲断连
+                transport = client.get_transport()
+                if transport:
+                    transport.set_keepalive(30)  # 每30秒发送keepalive包
+                ssh_client = client
+                # 更新状态
+                ssh_state["status"] = "connected"
+                ssh_state["consecutive_failures"] = 0
+                ssh_state["last_success"] = time.time()
+                ssh_state["last_error"] = ""
+                print(f"[SSH] 连接成功 {SSH_HOST}:{SSH_PORT}", flush=True)
+                return client
+            except Exception as e:
+                last_err = e
+                if attempt < SSH_MAX_RETRIES - 1:
+                    wait = SSH_BACKOFF_BASE ** (attempt + 1)
+                    print(f"[SSH] 连接失败(尝试 {attempt+1}/{SSH_MAX_RETRIES})，{wait}s后重试: {e}", flush=True)
+                    time.sleep(wait)
+
+        # 所有重试均失败
+        ssh_state["consecutive_failures"] += 1
+        ssh_state["last_failure"] = time.time()
+        ssh_state["last_error"] = str(last_err)[:200]
+        ssh_state["status"] = "disconnected"
+
+        # 触发熔断器
+        if ssh_state["consecutive_failures"] >= SSH_CIRCUIT_THRESHOLD:
+            ssh_state["status"] = "circuit_open"
+            ssh_state["circuit_open_until"] = time.time() + SSH_CIRCUIT_COOLDOWN
+            print(f"[SSH] ⚠️ 熔断器打开！连续{ssh_state['consecutive_failures']}次失败，暂停{SSH_CIRCUIT_COOLDOWN}s", flush=True)
+            if _alert_hook:
+                _alert_hook(f"SSH 连接失败 {ssh_state['consecutive_failures']} 次，熔断 {SSH_CIRCUIT_COOLDOWN}s。最后错误: {last_err}")
+
+        raise ConnectionError(f"SSH 连接失败({SSH_MAX_RETRIES}次重试): {last_err}")
+
+
+def ssh_exec(cmd, timeout=10):
+    """Execute a command via SSH and return stdout string."""
+    client = get_ssh_client()
+    try:
+        stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+        result = stdout.read().decode("utf-8", errors="replace")
+        # 执行成功，更新状态
+        ssh_state["last_success"] = time.time()
+        return result
+    except Exception as e:
+        # 命令执行失败（可能连接已断），重置连接
+        err_str = str(e).lower()
+        if any(k in err_str for k in ("broken pipe", "connection reset", "eof", "timeout", "channel")):
+            _reset_ssh(f"命令执行失败: {e}")
+        raise

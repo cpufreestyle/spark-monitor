@@ -2,25 +2,24 @@
 """
 引擎切换工具 - 独立的 Web UI
 用于启动/停止/切换 vLLM 和 SGLang
+SSH 凭据统一由 ssh_utils 从 .env 读取，禁止硬编码
 """
 
 import json
 import os
-import subprocess
+import sys
 import threading
 import time
-import paramiko
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import urllib.parse
 
-# ============ 配置 ============
-SSH_HOST = "73.237.141.115"
-SSH_PORT = 1919
-SSH_USER = "nvdspk01"
-SSH_PASS = "***REMOVED-LEAKED-PASSWORD***"
-HTTP_PORT = 8889  # 使用不同端口，避免与 monitor.py 冲突
+from ssh_utils import get_ssh_client, SSH_HOST
 
-ENGINES_CONFIG = os.path.expanduser("~/.qclaw/workspace/spark-monitor/config/models.json")
+# ============ 配置 ============
+HTTP_PORT = int(os.environ.get("SPARK_ENGINE_HTTP_PORT", "8889"))  # 避免与 monitor.py 冲突
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+ENGINES_CONFIG = os.path.join(SCRIPT_DIR, "config", "models.json")
 
 # ============ 全局状态 ============
 engines_state = {
@@ -30,52 +29,29 @@ engines_state = {
 }
 state_lock = threading.Lock()
 
-ssh_client = None
-ssh_lock = threading.Lock()
-
-
-# ============ SSH 连接 ============
-def get_ssh_client():
-    global ssh_client
-    with ssh_lock:
-        if ssh_client is not None:
-            try:
-                transport = ssh_client.get_transport()
-                if transport is not None and transport.is_active():
-                    return ssh_client
-                ssh_client.close()
-                ssh_client = None
-            except Exception:
-                pass
-
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        client.connect(
-            hostname=SSH_HOST,
-            port=SSH_PORT,
-            username=SSH_USER,
-            password=SSH_PASS,
-            timeout=15,
-            allow_agent=False,
-            look_for_keys=False,
-        )
-        ssh_client = client
-        return client
-
 
 # ============ 引擎管理 ============
 def load_engines_config():
+    """读取 config/models.json，将每个模型的各后端展开为扁平引擎列表"""
     if not os.path.exists(ENGINES_CONFIG):
         return []
     with open(ENGINES_CONFIG, "r") as f:
         config = json.load(f)
-    return config.get("models", [])
-
-
-def save_engines_config(engines):
-    config = {"models": engines, "default_model": engines[0]["id"] if engines else ""}
-    with open(ENGINES_CONFIG, "w") as f:
-        json.dump(config, f, indent=2, ensure_ascii=False)
+    engines = []
+    for model in config.get("models", []):
+        for backend, cfg in (model.get("backends") or {}).items():
+            engines.append({
+                "id": f"{model['id']}:{backend}",
+                "model_id": model["id"],
+                "backend": backend,
+                "name": f"{model.get('name', model['id'])} · {backend}",
+                "description": model.get("description", ""),
+                "port": cfg.get("port"),
+                "host": SSH_HOST,
+                "launch_cmd": cfg.get("launch_cmd", ""),
+                "stop_cmd": cfg.get("stop_cmd", ""),
+            })
+    return engines
 
 
 def update_engines_status():
@@ -463,6 +439,10 @@ class EngineHandler(BaseHTTPRequestHandler):
 
 # ============ 主函数 ============
 def main():
+    if not SSH_HOST:
+        print("❌ 未配置 SSH 凭据：请复制 .env.example 为 .env 并填写 SPARK_SSH_* 配置", flush=True)
+        sys.exit(1)
+
     # 启动状态更新线程
     t = threading.Thread(target=update_engines_status, daemon=True)
     t.start()

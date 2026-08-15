@@ -7,11 +7,8 @@ import paramiko
 import time
 import sys
 
-# SSH 配置
-SSH_HOST = "73.237.141.115"
-SSH_PORT = 1919
-SSH_USER = "nvdspk01"
-SSH_PASS = "***REMOVED-LEAKED-PASSWORD***"
+# SSH 配置（从 .env / 环境变量读取，见 ssh_utils）
+from ssh_utils import SSH_HOST, SSH_PORT, SSH_USER, SSH_PASS
 
 # 模型路径（需要根据实际情况修改）
 MODEL_PATH = "/models/Qwen3.6-27B"  # ⚠️ 修改为实际模型路径

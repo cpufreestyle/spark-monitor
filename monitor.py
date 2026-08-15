@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Spark 服务器健康监控 + 模型管理 + LiteLLM 状态面板
-- 后台线程每 3 秒用 paramiko SSH 采集系统状态
+- 后台线程每 3 秒通过 SSH（ssh_utils）采集系统状态
 - 模型管理：列出可用模型、启动、停止、切换
 - LiteLLM 状态：健康检查、模型列表、进程状态
 - 服务管理：重启 LiteLLM、重启 vLLM 容器、查看日志
@@ -20,32 +20,14 @@ import base64
 import urllib.request
 from datetime import datetime
 
-import paramiko
-
-# ============ .env 加载 ============
-def _load_dotenv():
-    """从项目根目录 .env 文件加载环境变量（不覆盖已有）"""
-    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-    if not os.path.exists(env_path):
-        return
-    with open(env_path, "r") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" in line:
-                key, _, val = line.partition("=")
-                key, val = key.strip(), val.strip()
-                if key and key not in os.environ:
-                    os.environ[key] = val
-
-_load_dotenv()
+from ssh_utils import (
+    SSH_HOST, SSH_PORT, SSH_USER, SSH_PASS,
+    ssh_lock, ssh_state,
+    SSH_MAX_RETRIES, SSH_BACKOFF_BASE, SSH_CIRCUIT_THRESHOLD, SSH_CIRCUIT_COOLDOWN,
+    _reset_ssh, get_ssh_client, ssh_exec, set_alert_hook,
+)
 
 # ============ 配置 ============
-SSH_HOST = os.environ.get("SPARK_SSH_HOST", "")
-SSH_PORT = int(os.environ.get("SPARK_SSH_PORT", "22"))
-SSH_USER = os.environ.get("SPARK_SSH_USER", "")
-SSH_PASS = os.environ.get("SPARK_SSH_PASS", "")
 COLLECT_INTERVAL = 3
 HTTP_PORT = int(os.environ.get("SPARK_HTTP_PORT", "8888"))
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -82,23 +64,7 @@ litellm_state = {
 }
 litellm_lock = threading.Lock()
 
-ssh_client = None
-ssh_lock = threading.Lock()
 start_lock = threading.Lock()  # 启动互斥锁（防止并发启动多模型导致 OOM）
-
-# SSH 连接状态跟踪
-ssh_state = {
-    "status": "disconnected",     # connected / reconnecting / disconnected / circuit_open
-    "consecutive_failures": 0,
-    "last_success": 0,
-    "last_failure": 0,
-    "last_error": "",
-    "circuit_open_until": 0,       # 熔断器打开截止时间
-}
-SSH_MAX_RETRIES = 3               # 单次调用最大重试次数
-SSH_BACKOFF_BASE = 2              # 指数退避基数(秒)
-SSH_CIRCUIT_THRESHOLD = 10        # 连续失败N次后触发熔断
-SSH_CIRCUIT_COOLDOWN = 60         # 熔断冷却时间(秒)
 
 # 告警状态追踪（避免重复发送）
 alert_state = {
@@ -136,120 +102,6 @@ def _to_num(s, default=0):
         return float(s)
     except ValueError:
         return default
-
-
-# ============ SSH 连接管理 ============
-def _reset_ssh(reason: str = ""):
-    """安全关闭并重置 SSH 连接"""
-    global ssh_client
-    with ssh_lock:
-        if ssh_client:
-            try:
-                ssh_client.close()
-            except Exception:
-                pass
-            ssh_client = None
-    if reason:
-        print(f"[SSH] 连接重置: {reason}", flush=True)
-
-
-def get_ssh_client():
-    global ssh_client
-    now = time.time()
-
-    # 熔断器检查：连续失败过多时暂停连接尝试
-    if ssh_state["consecutive_failures"] >= SSH_CIRCUIT_THRESHOLD:
-        if now < ssh_state["circuit_open_until"]:
-            raise ConnectionError(
-                f"SSH 熔断中（连续{ssh_state['consecutive_failures']}次失败），"
-                f"等待 {int(ssh_state['circuit_open_until'] - now)}s 后重试"
-            )
-        else:
-            # 熔断冷却结束，允许半开尝试
-            ssh_state["status"] = "reconnecting"
-
-    with ssh_lock:
-        if ssh_client is not None:
-            try:
-                transport = ssh_client.get_transport()
-                if transport is not None and transport.is_active():
-                    return ssh_client
-                ssh_client.close()
-                ssh_client = None
-            except Exception:
-                try:
-                    ssh_client.close()
-                except Exception:
-                    pass
-                ssh_client = None
-
-        # 重试连接（指数退避）
-        last_err = None
-        for attempt in range(SSH_MAX_RETRIES):
-            try:
-                client = paramiko.SSHClient()
-                client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-                client.connect(
-                    hostname=SSH_HOST,
-                    port=SSH_PORT,
-                    username=SSH_USER,
-                    password=SSH_PASS,
-                    timeout=15,
-                    banner_timeout=30,
-                    auth_timeout=30,
-                    allow_agent=False,
-                    look_for_keys=False,
-                )
-                # 设置 TCP keepalive 防止空闲断连
-                transport = client.get_transport()
-                if transport:
-                    transport.set_keepalive(30)  # 每30秒发送keepalive包
-                ssh_client = client
-                # 更新状态
-                ssh_state["status"] = "connected"
-                ssh_state["consecutive_failures"] = 0
-                ssh_state["last_success"] = time.time()
-                ssh_state["last_error"] = ""
-                print(f"[SSH] 连接成功 {SSH_HOST}:{SSH_PORT}", flush=True)
-                return client
-            except Exception as e:
-                last_err = e
-                if attempt < SSH_MAX_RETRIES - 1:
-                    wait = SSH_BACKOFF_BASE ** (attempt + 1)
-                    print(f"[SSH] 连接失败(尝试 {attempt+1}/{SSH_MAX_RETRIES})，{wait}s后重试: {e}", flush=True)
-                    time.sleep(wait)
-
-        # 所有重试均失败
-        ssh_state["consecutive_failures"] += 1
-        ssh_state["last_failure"] = time.time()
-        ssh_state["last_error"] = str(last_err)[:200]
-        ssh_state["status"] = "disconnected"
-
-        # 触发熔断器
-        if ssh_state["consecutive_failures"] >= SSH_CIRCUIT_THRESHOLD:
-            ssh_state["status"] = "circuit_open"
-            ssh_state["circuit_open_until"] = time.time() + SSH_CIRCUIT_COOLDOWN
-            print(f"[SSH] ⚠️ 熔断器打开！连续{ssh_state['consecutive_failures']}次失败，暂停{SSH_CIRCUIT_COOLDOWN}s", flush=True)
-            send_alert(f"SSH 连接失败 {ssh_state['consecutive_failures']} 次，熔断 {SSH_CIRCUIT_COOLDOWN}s。最后错误: {last_err}")
-
-        raise ConnectionError(f"SSH 连接失败({SSH_MAX_RETRIES}次重试): {last_err}")
-
-
-def ssh_exec(cmd, timeout=10):
-    """Execute a command via SSH and return stdout string."""
-    client = get_ssh_client()
-    try:
-        stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
-        result = stdout.read().decode("utf-8", errors="replace")
-        # 执行成功，更新状态
-        ssh_state["last_success"] = time.time()
-        return result
-    except Exception as e:
-        # 命令执行失败（可能连接已断），重置连接
-        err_str = str(e).lower()
-        if any(k in err_str for k in ("broken pipe", "connection reset", "eof", "timeout", "channel")):
-            _reset_ssh(f"命令执行失败: {e}")
-        raise
 
 
 # ============ 模型配置加载 ============
@@ -412,14 +264,14 @@ find "$BASE" -maxdepth 3 -name "*.gguf" -type f 2>/dev/null | while read gf; do
     echo "$rel|$size|gguf"
 done
 echo "===API_CHECK==="
-for port in 8000 8001 8002 8003 8004 8005 8006 8010 8011 8012 8013 8014 8015 8080 8081 8082 8083 8084 8085 8090 8091 8092 8110 8111 8112 8113 8114 8115; do
+for port in 8000 8001 8002 8003 8004 8005 8006 8010 8011 8012 8013 8014 8015 8080 8081 8082 8083 8084 8085 8090 8091 8092 8110 8111 8112 8113 8114 8115 8200 8201 8202; do
     resp=$(curl -s -m 2 http://localhost:$port/v1/models 2>/dev/null)
     if echo "$resp" | grep -q '"id"'; then
         echo "PORT=$port RESP=$resp"
     fi
 done
 echo "===LLAMA_PROC==="
-ps aux | grep llama-server | grep -v grep | head -5
+ps aux | grep -E "llama-server|ds4-server" | grep -v grep | head -5
 echo "===MEM==="
 free -g | awk "/^Mem:/{{print \$2,\$7}}"
 echo "===END==="
@@ -498,15 +350,17 @@ def scan_server_models():
                 except Exception:
                     pass
 
-    # 解析 llama-server 进程
+    # 解析 llama-server / ds4-server 进程
     llama_procs = []
     if "LLAMA_PROC" in sections:
         for line in sections["LLAMA_PROC"].splitlines():
             line = line.strip()
-            if line and "llama-server" in line:
+            if not line:
+                continue
+            if "llama-server" in line or "ds4-server" in line:
                 # 提取端口号
                 port_m = re.search(r'--port\s+(\d+)', line)
-                model_m = re.search(r'--model\s+(\S+)', line)
+                model_m = re.search(r'(?:--model|-m)\s+(\S+)', line)
                 llama_procs.append({
                     "port": port_m.group(1) if port_m else "8080",
                     "model": model_m.group(1) if model_m else "",
@@ -538,6 +392,8 @@ echo "===TOP==="
 ps -eo pid,user,pcpu,pmem,comm --sort=-pcpu | head -6
 echo "===DOCKER==="
 docker ps --format "{{.Names}}|{{.Status}}|{{.Image}}" 2>/dev/null
+echo "===LLAMA_PROC==="
+ps aux | grep -E "llama-server|ds4-server" | grep -v grep | head -5
 echo "===END==="
 '"""
 
@@ -555,6 +411,7 @@ def parse_raw(text: str) -> dict:
         "thermal": [],
         "top_procs": [],
         "docker": [],
+        "native_procs": [],
     }
 
     sections = _parse_sections(text)
@@ -658,6 +515,34 @@ def parse_raw(text: str) -> dict:
             if len(parts) >= 3:
                 result["docker"].append({"name": parts[0], "status": parts[1], "image": parts[2]})
 
+    if "LLAMA_PROC" in sections:
+        for line in sections["LLAMA_PROC"].splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if "bash -c" in line or "grep" in line:
+                continue
+            if "llama-server" in line:
+                port_m = re.search(r'--port\s+(\d+)', line)
+                model_m = re.search(r'--model\s+(\S+)', line)
+                ctx_m = re.search(r'--ctx-size\s+(\d+)', line)
+                result["native_procs"].append({
+                    "name": "llama-server",
+                    "port": port_m.group(1) if port_m else "8080",
+                    "model": os.path.basename(model_m.group(1)) if model_m else "",
+                    "ctx": ctx_m.group(1) if ctx_m else "",
+                })
+            elif "ds4-server" in line:
+                port_m = re.search(r'--port\s+(\d+)', line)
+                model_m = re.search(r'(?:-m|--model)\s+(\S+)', line)
+                ctx_m = re.search(r'--ctx\s+(\d+)', line)
+                result["native_procs"].append({
+                    "name": "ds4-server",
+                    "port": port_m.group(1) if port_m else "8000",
+                    "model": os.path.basename(model_m.group(1)) if model_m else "",
+                    "ctx": ctx_m.group(1) if ctx_m else "",
+                })
+
     return result
 
 
@@ -710,6 +595,10 @@ def send_alert(message: str):
         print(f"[ALERT] 已发送: {message}", flush=True)
     except Exception as e:
         print(f"[ALERT] 发送失败: {e}", flush=True)
+
+
+# SSH 熔断等严重事件通过共享模块的告警钩子上报
+set_alert_hook(send_alert)
 
 
 def check_model_alert(active_model, models):
@@ -847,8 +736,11 @@ def model_status_loop():
 
             # === 自动删除：配置中有但服务器上不存在的模型 ===
             # 安全保护：如果扫描结果为空（可能SSH超时），跳过删除操作
+            # 只检查标准模型目录下的模型，外部路径（如 ds4）不受影响
             if server_models or containers:
-                removed = [m for m in config_models if m.get("model_path", "") not in server_paths]
+                def _in_managed_dir(path):
+                    return path.startswith("/models/") or path.startswith(SERVER_MODELS_DIR)
+                removed = [m for m in config_models if _in_managed_dir(m.get("model_path", "")) and m.get("model_path", "") not in server_paths]
                 if removed:
                     config_models = [m for m in config_models if m.get("model_path", "") in server_paths]
                     config_paths = {m.get("model_path", ""): m for m in config_models}
@@ -909,8 +801,8 @@ def model_status_loop():
                         backend_loading[b_name] = False
                         continue
 
-                    if b_name == "llamacpp":
-                        # llama.cpp: 通过进程 + API 检测
+                    if b_name in ("llamacpp", "ds4"):
+                        # 原生进程后端: 通过进程 + API 检测
                         proc_running = any(p["port"] == str(port) for p in llama_procs)
                         api_ok = any(r["port"] == str(port) for r in running_apis)
                         backend_statuses[b_name] = proc_running and api_ok
@@ -1529,6 +1421,17 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
 .docker-image { color: var(--text-faint); font-size: 11px; font-family: "SF Mono", monospace; }
 .docker-empty { color: var(--text-faint); font-style: italic; padding: 12px; text-align: center; }
 
+/* Native Processes */
+.native-item {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 8px 10px; background: rgba(20,20,35,0.5); border-radius: 8px;
+    margin-bottom: 5px; font-size: 13px;
+}
+.native-name { color: #a78bfa; font-family: "SF Mono", monospace; }
+.native-detail { color: var(--text-faint); font-size: 11px; font-family: "SF Mono", monospace; }
+.native-port { color: var(--ok); font-size: 11px; }
+.native-empty { color: var(--text-faint); font-style: italic; padding: 12px; text-align: center; }
+
 /* Refresh */
 .refresh-time { color: var(--text-faint); font-size: 11px; text-align: center; margin-top: 16px; }
 
@@ -1736,6 +1639,12 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
         <div class="card-title">🐳 Docker 容器</div>
         <div id="docker-list"><div class="docker-empty">加载中...</div></div>
     </div>
+
+    <!-- 原生进程 -->
+    <div class="card full-width">
+        <div class="card-title">⚡ 原生推理进程</div>
+        <div id="native-list"><div class="native-empty">加载中...</div></div>
+    </div>
 </div>
 <div class="refresh-time" id="refresh-time">—</div>
 </div>
@@ -1823,6 +1732,15 @@ function updateSystemData(data, info) {
         `).join('');
     } else {
         dl.innerHTML='<div class="docker-empty">无运行容器</div>';
+    }
+
+    const nl = document.getElementById('native-list');
+    if(data.native_procs&&data.native_procs.length){
+        nl.innerHTML = data.native_procs.map(p=>`
+            <div class="native-item"><div><div class="native-name">⚡ ${p.name}</div><div class="native-detail">${p.model}${p.ctx?' · ctx'+p.ctx:''}</div></div><div class="native-port">:${p.port}</div></div>
+        `).join('');
+    } else {
+        nl.innerHTML='<div class="native-empty">无原生推理进程</div>';
     }
 
     document.getElementById('refresh-time').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN') + ' · 采集 #' + (info.collect_count||0);

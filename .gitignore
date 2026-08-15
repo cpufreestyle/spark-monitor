@@ -5,7 +5,12 @@
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
 
 # 备份文件
 *.bak
 *.bak2
+
+# IDE / 工具本地数据
+.qoder/
+.codely-cli/
