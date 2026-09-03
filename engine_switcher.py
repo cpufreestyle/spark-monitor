@@ -13,10 +13,11 @@ import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import urllib.parse
 
-from ssh_utils import get_ssh_client, SSH_HOST
+from ssh_utils import get_ssh_client, SSH_HOST, host_exec, primary_host_id, exec_on
 
 # ============ 配置 ============
 HTTP_PORT = int(os.environ.get("SPARK_ENGINE_HTTP_PORT", "8889"))  # 避免与 monitor.py 冲突
+PRIMARY_HOST = primary_host_id()  # 主主机继续使用 ssh_utils 的主连接
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ENGINES_CONFIG = os.path.join(SCRIPT_DIR, "config", "models.json")
@@ -47,7 +48,7 @@ def load_engines_config():
                 "name": f"{model.get('name', model['id'])} · {backend}",
                 "description": model.get("description", ""),
                 "port": cfg.get("port"),
-                "host": SSH_HOST,
+                "host": model.get("host") or PRIMARY_HOST,
                 "launch_cmd": cfg.get("launch_cmd", ""),
                 "stop_cmd": cfg.get("stop_cmd", ""),
             })
@@ -58,17 +59,16 @@ def update_engines_status():
     """后台线程：更新引擎状态"""
     while True:
         try:
-            client = get_ssh_client()
             engines = load_engines_config()
-            
+
             for engine in engines:
                 try:
-                    # 检查端口是否监听
-                    stdin, stdout, stderr = client.exec_command(
+                    # 检查端口是否监听（按引擎所属主机路由）
+                    output = exec_on(
+                        engine.get("host"),
                         f"netstat -tlnp 2>/dev/null | grep ':{engine['port']} '",
                         timeout=5
                     )
-                    output = stdout.read().decode("utf-8", errors="replace")
                     engine["status"] = "running" if output.strip() else "stopped"
                 except Exception:
                     engine["status"] = "error"
@@ -97,16 +97,14 @@ def start_engine(engine_id: str) -> dict:
         return {"success": False, "error": f"Engine {engine_id} not found"}
 
     try:
-        client = get_ssh_client()
-
         # 启动命令
         launch_cmd = engine.get("launch_cmd", "")
         if not launch_cmd:
             return {"success": False, "error": "launch_cmd not configured"}
 
-        # 后台启动
+        # 后台启动（按引擎所属主机路由）
         cmd = f"nohup {launch_cmd} > /tmp/{engine_id}.log 2>&1 &"
-        stdin, stdout, stderr = client.exec_command(cmd, timeout=10)
+        exec_on(engine.get("host"), cmd, timeout=10)
         
         # 等待 2 秒检查是否启动成功
         time.sleep(2)
@@ -124,10 +122,9 @@ def stop_engine(engine_id: str) -> dict:
         return {"success": False, "error": f"Engine {engine_id} not found"}
 
     try:
-        client = get_ssh_client()
         stop_cmd = engine.get("stop_cmd", "")
         if stop_cmd:
-            client.exec_command(stop_cmd, timeout=5)
+            exec_on(engine.get("host"), stop_cmd, timeout=5)
         
         return {"success": True, "message": f"Engine {engine_id} stopped"}
     except Exception as e:

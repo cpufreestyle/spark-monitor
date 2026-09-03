@@ -1,0 +1,23 @@
+{
+  "comment": "多主机配置 - 监控面板支持同时管理多台推理服务器。primary=true 为主机（面板默认视图）；gpu 指定采集方式 nvidia/amd/none；SSH 凭据从 .env 中 <credential_env>_HOST/_PORT/_USER/_PASS 读取；enabled=false 的主机不会被采集或操作",
+  "hosts": [
+    {
+      "id": "spark",
+      "name": "NVIDIA DGX Spark 121G",
+      "primary": true,
+      "gpu": "nvidia",
+      "models_dir": "/home/nvdspk01/models",
+      "credential_env": "SPARK_SSH",
+      "enabled": true
+    },
+    {
+      "id": "amd395",
+      "name": "AMD AI Max+ 395 (128G 统一内存)",
+      "gpu": "amd",
+      "models_dir": "/home/amd395/models",
+      "credential_env": "SPARK_AMD395",
+      "llamacpp_path": "/home/amd395/llama.cpp/build/bin/llama-server",
+      "enabled": false
+    }
+  ]
+}

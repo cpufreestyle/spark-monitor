@@ -2,13 +2,29 @@
 """
 对比测试 vLLM 和 SGLang 性能
 """
+import os
 import requests
 import time
 import json
 import sys
+from urllib.parse import urlparse
 
-VLLM_URL = "http://73.237.141.115:4000/v1/chat/completions"
-SGLANG_URL = "http://73.237.141.115:4001/v1/chat/completions"
+
+def _env_url(name: str) -> str:
+    """从环境变量读取引擎地址并校验（仅允许 http/https，防 SSRF）"""
+    base = os.environ.get(name, "").strip()
+    if not base:
+        print(f"❌ 未配置 {name}（例如 http://<server>:<port>）", flush=True)
+        sys.exit(1)
+    parsed = urlparse(base if "//" in base else f"http://{base}")
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        print(f"❌ {name} 格式非法: {base}", flush=True)
+        sys.exit(1)
+    return f"{parsed.scheme}://{parsed.netloc}/v1/chat/completions"
+
+
+VLLM_URL = _env_url("BENCH_VLLM_BASE")
+SGLANG_URL = _env_url("BENCH_SGLANG_BASE")
 
 LONG_PROMPT = "You are a helpful assistant. " * 300  # ~3K tokens
 

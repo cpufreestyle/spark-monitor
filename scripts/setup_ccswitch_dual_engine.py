@@ -167,6 +167,10 @@ js_repl = false
 
 def switch_provider(engine):
     """切换当前 provider"""
+    # 引擎白名单校验，防止任意值拼入 provider id / SQL 参数
+    if engine not in ("vllm", "sglang"):
+        print(f"❌ 不支持的引擎: {engine}（仅允许 vllm / sglang）")
+        return False
     print(f"\n切换到: {engine}")
     
     provider_id = f"{engine}-local"

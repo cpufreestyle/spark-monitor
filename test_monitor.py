@@ -213,11 +213,11 @@ class TestCheckMemoryProtection:
         """内存危急时自动停止所有运行中模型"""
         stopped_cmds = []
 
-        def fake_ssh_exec(cmd, **kw):
+        def fake_exec_on(host_id, cmd, **kw):
             stopped_cmds.append(cmd)
             return ""
 
-        monkeypatch.setattr("monitor.ssh_exec", fake_ssh_exec)
+        monkeypatch.setattr("monitor.exec_on", fake_exec_on)
         monkeypatch.setattr("monitor.send_alert", lambda msg: None)
 
         mem_info = {"avail_gb": 2, "total_gb": 64}
@@ -285,3 +285,76 @@ class TestGenerateModelConfig:
         assert cfg["model_path"] == "/models/test"
         assert "backends" in cfg
         assert "10G" in cfg["description"]
+
+
+# ============ 多主机支持（amd395 等） ============
+from monitor import build_collect_cmd, model_host, PRIMARY_HOST  # noqa: E402
+from ssh_utils import load_hosts_config, primary_host_id  # noqa: E402
+
+
+class TestMultiHost:
+    def _amd_raw(self):
+        gpu_json = json.dumps({
+            "card0": {
+                "Product Name": "AMD Radeon AI MAX+ 395",
+                "Temperature (Sensor edge) (C)": "45.0",
+                "GPU use (%)": "12",
+                "Memory Activity use (%)": "5",
+                "vram Used Memory (B)": "10737418240",
+                "vram Total Memory (B)": "120259084288",
+            }
+        })
+        proc_json = json.dumps({"pids": [{"pid": "1234", "name": "llama-server", "memory": "10240 MB"}]})
+        return ("===HOSTNAME===\namd-box\n===GPU_JSON===\n" + gpu_json
+                + "\n===GPU_PROC===\n" + proc_json + "\n===END===\n")
+
+    def test_hosts_config_primary(self):
+        hosts = load_hosts_config()
+        assert primary_host_id() == "spark"
+        assert any(h.get("id") == "amd395" for h in hosts)
+
+    def test_build_collect_cmd_nvidia(self):
+        assert "nvidia-smi" in build_collect_cmd("nvidia")
+
+    def test_build_collect_cmd_amd(self):
+        cmd = build_collect_cmd("amd")
+        assert "rocm-smi" in cmd and "nvidia-smi" not in cmd
+
+    def test_build_collect_cmd_none(self):
+        cmd = build_collect_cmd("none")
+        assert "nvidia-smi" not in cmd and "rocm-smi" not in cmd
+
+    def test_parse_raw_amd_gpu(self):
+        result = parse_raw(self._amd_raw())
+        g = result["gpu"]
+        assert g["name"] == "AMD Radeon AI MAX+ 395"
+        assert g["temp"] == 45.0
+        assert g["util"] == 12
+        assert g["mem_used"].startswith("10.0")
+        assert result["gpu_procs"][0]["name"] == "llama-server"
+
+    def test_parse_raw_amd_missing_rocm(self):
+        # rocm-smi 缺失时输出为空，GPU 保持默认占位且不抛异常
+        result = parse_raw("===GPU_JSON===\n\n===GPU_PROC===\nnone\n===END===\n")
+        assert "gpu" in result
+
+    def test_model_host_defaults_primary(self):
+        assert model_host({"id": "x"}) == PRIMARY_HOST
+        assert model_host({"id": "x", "host": "amd395"}) == "amd395"
+
+    def test_generate_model_config_amd_llamacpp(self):
+        sm = {"name": "Qwen3-8B-GGUF", "path": "q8.gguf", "full_path": "/models/q8.gguf",
+              "size": "8G", "model_type": "gguf"}
+        cfg = generate_model_config(sm, 8010, host_id="amd395")
+        assert cfg["host"] == "amd395"
+        assert cfg["default_backend"] == "llamacpp"
+        assert "vllm" not in cfg["backends"]
+        # 使用 amd395 主机配置的 llama.cpp 路径
+        assert "/home/amd395/llama.cpp" in cfg["backends"]["llamacpp"]["launch_cmd"]
+
+    def test_generate_model_config_nvidia_unchanged(self):
+        sm = {"name": "Qwen3-8B", "path": "Qwen3-8B", "full_path": "/models/Qwen3-8B",
+              "size": "16G", "model_type": ""}
+        cfg = generate_model_config(sm, 8010)
+        assert cfg["host"] == PRIMARY_HOST
+        assert "vllm" in cfg["backends"] and "sglang" in cfg["backends"]

@@ -14,6 +14,8 @@ __pycache__/
 # IDE / 工具本地数据
 .qoder/
 .codely-cli/
+.mimosa/
+CODELY.md
 
 # macOS
 .DS_Store

@@ -6,7 +6,8 @@ Spark Monitor 是一个 **GPU 推理服务器监控与模型管理平台**，通
 
 - **语言**: Python 3（纯后端），前端为内嵌 HTML
 - **运行方式**: `python monitor.py`（端口 8888）/ `python engine_switcher.py`（端口 8889）
-- **远程目标**: 通过 SSH (paramiko) 连接远程 DGX 服务器执行 Docker/进程管理命令
+- **远程目标**: 通过 SSH (paramiko) 连接远程服务器执行 Docker/进程管理命令，支持多主机
+- **多主机架构**: 主机列表定义在 `config/hosts.json`；主主机使用 `.env` 的 `SPARK_SSH_*` 凭据，其余主机按 `<credential_env>_*` 前缀读取凭据。GPU 采集按主机 `gpu` 字段选择 `nvidia-smi` / `rocm-smi`（AMD AI Max+ 395 等） / 无独显。模型配置条目用 `host` 字段归属主机，所有模型操作按所属主机路由
 - **凭据管理**: 所有 SSH 凭据必须通过 `.env` 文件配置，禁止硬编码到代码中
 
 ---

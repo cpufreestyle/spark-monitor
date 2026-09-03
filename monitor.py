@@ -18,6 +18,7 @@ import socketserver
 import shutil
 import base64
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 from ssh_utils import (
@@ -25,13 +26,36 @@ from ssh_utils import (
     ssh_lock, ssh_state,
     SSH_MAX_RETRIES, SSH_BACKOFF_BASE, SSH_CIRCUIT_THRESHOLD, SSH_CIRCUIT_COOLDOWN,
     _reset_ssh, get_ssh_client, ssh_exec, set_alert_hook,
+    host_exec, load_hosts_config, primary_host_id, list_hosts, reset_host_client,
+    exec_on,
 )
+
+# ============ 多主机注册表 ============
+HOSTS = load_hosts_config()
+PRIMARY_HOST = primary_host_id()  # 主主机继续使用 ssh_exec（SPARK_SSH_* 凭据）
+
+
+def get_host_cfg(host_id: str) -> dict:
+    """获取主机配置，未找到时返回空 dict"""
+    return next((h for h in HOSTS if h.get("id") == host_id), {})
+
+
+def model_host(model: dict) -> str:
+    """模型所属主机 id（旧配置无 host 字段时归属主主机）"""
+    return model.get("host") or PRIMARY_HOST
 
 # ============ 配置 ============
 COLLECT_INTERVAL = 3
 HTTP_PORT = int(os.environ.get("SPARK_HTTP_PORT", "8888"))
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-MODELS_CONFIG = os.environ.get("SPARK_MODELS_CONFIG", os.path.join(SCRIPT_DIR, "config", "models.json"))
+# 模型配置文件：允许 env 覆盖，但限制在项目目录内（防路径穿越写任意文件）
+_models_config_env = os.environ.get("SPARK_MODELS_CONFIG", "")
+if _models_config_env and os.path.realpath(_models_config_env).startswith(SCRIPT_DIR + os.sep):
+    MODELS_CONFIG = os.path.realpath(_models_config_env)
+else:
+    if _models_config_env:
+        print(f"[CONFIG] SPARK_MODELS_CONFIG 越界，忽略: {_models_config_env}", flush=True)
+    MODELS_CONFIG = os.path.join(SCRIPT_DIR, "config", "models.json")
 SERVER_MODELS_DIR = os.environ.get("SPARK_MODELS_DIR", "/home/nvdspk01/models")
 ALERT_WEBHOOK = os.environ.get("SPARK_ALERT_WEBHOOK", "")  # 健康告警 Webhook URL
 LLAMA_SERVER_PATH = "/home/nvdspk01/llama.cpp/build/bin/llama-server"  # llama.cpp 服务路径
@@ -39,6 +63,7 @@ LLAMA_SERVER_PATH = "/home/nvdspk01/llama.cpp/build/bin/llama-server"  # llama.c
 # ============ 全局状态 ============
 cache = {
     "data": None,
+    "hosts": {},   # 多主机采集结果 {host_id: parsed}
     "last_collect_at": 0,
     "collect_count": 0,
     "fail_count": 0,
@@ -75,7 +100,49 @@ alert_state = {
 ALERT_COOLDOWN = 300  # 告警冷却 5 分钟
 
 
+def _safe_json_loads(text: str, default=None):
+    """安全 JSON 解析，失败返回默认值"""
+    if not text:
+        return default if default is not None else {}
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return default if default is not None else {}
+
+
+def _build_slim_models(models: list) -> list:
+    """裁剪模型列表供前端 API 使用（去除 stop_cmd，精简 backends）"""
+    slim = []
+    for m in models:
+        sm = dict(m)
+        if "backends" in sm:
+            sm["backends"] = {
+                bn: {"port": bc.get("port"), "container_name": bc.get("container_name", "")}
+                for bn, bc in sm["backends"].items()
+            }
+        slim.append(sm)
+    return slim
+
+
 # ============ 工具函数 ============
+def _handle_ssh_error(host_id: str, context: str):
+    """根据主机类型选择正确的连接重置方式"""
+    if host_id == PRIMARY_HOST:
+        _reset_ssh(context)
+    else:
+        reset_host_client(host_id, context)
+
+
+def _stop_all_backends(model: dict, host_id: str = None):
+    """停止模型的所有后端（安全忽略异常）"""
+    hid = host_id or model_host(model)
+    for b_cfg in model.get("backends", {}).values():
+        try:
+            exec_on(hid, b_cfg.get("stop_cmd", "true"), timeout=10)
+        except Exception:
+            pass
+
+
 def _parse_sections(text: str) -> dict:
     """解析 ===SECTION=== 分隔的文本块"""
     sections = {}
@@ -105,16 +172,26 @@ def _to_num(s, default=0):
 
 
 # ============ 模型配置加载 ============
+_models_cache = {"mtime": 0, "data": []}
+
+
 def load_models_config():
     if not os.path.exists(MODELS_CONFIG):
+        _models_cache["mtime"] = 0
+        _models_cache["data"] = []
         return []
     try:
+        mt = os.path.getmtime(MODELS_CONFIG)
+        if mt == _models_cache["mtime"]:
+            return _models_cache["data"]
         with open(MODELS_CONFIG, "r") as f:
             config = json.load(f)
-        return config.get("models", [])
+        data = config.get("models", [])
+        _models_cache["mtime"] = mt
+        _models_cache["data"] = data
+        return data
     except (json.JSONDecodeError, IOError) as e:
         print(f"[CONFIG] 配置文件解析失败: {e}", flush=True)
-        # 尝试读取备份
         bak = MODELS_CONFIG + ".bak"
         if os.path.exists(bak):
             try:
@@ -146,6 +223,7 @@ def save_models_config(models: list):
         if os.path.exists(MODELS_CONFIG):
             shutil.copy2(MODELS_CONFIG, MODELS_CONFIG + ".bak")
         os.replace(tmp_path, MODELS_CONFIG)
+        _models_cache["mtime"] = 0  # 使缓存失效，下次重新读取
         print(f"[CONFIG] 模型配置已保存 ({len(models)} 个模型)", flush=True)
     except Exception as e:
         print(f"[CONFIG] 保存失败: {e}", flush=True)
@@ -153,8 +231,16 @@ def save_models_config(models: list):
             os.remove(tmp_path)
 
 
-def generate_model_config(sm: dict, next_port: int) -> dict:
-    """为服务器发现的模型自动生成配置（默认 vLLM 后端）"""
+def generate_model_config(sm: dict, next_port: int, host_id: str = None) -> dict:
+    """为服务器发现的模型自动生成配置
+    - nvidia 主机: 默认 vLLM 后端（非量化模型追加 SGLang）
+    - amd / none 主机: 仅生成 llama.cpp 原生后端
+    """
+    host_id = host_id or PRIMARY_HOST
+    host_cfg = get_host_cfg(host_id)
+    gpu_vendor = host_cfg.get("gpu", "nvidia") if host_id != PRIMARY_HOST or host_cfg else "nvidia"
+    models_dir = host_cfg.get("models_dir") or SERVER_MODELS_DIR
+    llama_bin = host_cfg.get("llamacpp_path") or LLAMA_SERVER_PATH
     model_id = re.sub(r'[^a-z0-9-]', '-', sm["name"].lower()).strip('-')
     container_name = model_id
     # 判断模型类型
@@ -164,14 +250,15 @@ def generate_model_config(sm: dict, next_port: int) -> dict:
     is_gguf = ".gguf" in name_lower or ".gguf" in path_lower
     gpu_mem = "0.55" if "27b" in name_lower else "0.45"
 
-    backends = {
-        "vllm": {
+    backends = {}
+    if gpu_vendor == "nvidia":
+        backends["vllm"] = {
             "image": "vllm/vllm-openai:latest",
             "container_name": container_name,
             "port": next_port,
             "launch_cmd": (
                 f"docker run -d --name {container_name} "
-                f"--gpus all --network host -v {SERVER_MODELS_DIR}:/models "
+                f"--gpus all --network host -v {models_dir}:/models "
                 f"vllm/vllm-openai:latest --model {sm['full_path']} "
                 f"--host 0.0.0.0 --port {next_port} --trust-remote-code "
                 f"--max-model-len 32768 --gpu-memory-utilization {gpu_mem}"
@@ -183,30 +270,47 @@ def generate_model_config(sm: dict, next_port: int) -> dict:
                 f"http://localhost:{next_port}/health 2>/dev/null | grep -q OK && echo running || echo stopped"
             ),
         }
-    }
 
-    # 非 NVFP4/GGUF 模型自动添加 SGLang 后端
-    if not is_nvfp4 and not is_gguf:
-        sglang_port = next_port + 1
-        sglang_container = f"{container_name}-sglang"
-        backends["sglang"] = {
-            "image": "lmsysorg/sglang:latest",
-            "container_name": sglang_container,
-            "port": sglang_port,
+        # 非 NVFP4/GGUF 模型自动添加 SGLang 后端
+        if not is_nvfp4 and not is_gguf:
+            sglang_port = next_port + 1
+            sglang_container = f"{container_name}-sglang"
+            backends["sglang"] = {
+                "image": "lmsysorg/sglang:latest",
+                "container_name": sglang_container,
+                "port": sglang_port,
+                "launch_cmd": (
+                    f"docker run -d --name {sglang_container} "
+                    f"--gpus all -p {sglang_port}:8000 -v {models_dir}:/models "
+                    f"lmsysorg/sglang:latest python3 -m sglang.launch_server "
+                    f"--model-path {sm['full_path']} --host 0.0.0.0 --port 8000 "
+                    f"--trust-remote-code --context-length 32768 --mem-fraction-static 0.70"
+                ),
+                "stop_cmd": f"docker stop -t 2 {sglang_container} 2>/dev/null; docker rm -f {sglang_container} 2>/dev/null; true",
+                "status_cmd": (
+                    f"docker ps --filter name={sglang_container} --format '{{{{.Names}}}}' 2>/dev/null "
+                    f"| grep -q {sglang_container} && [ $(curl -s -o /dev/null -w '%{{http_code}}' --max-time 3 "
+                    f"http://localhost:{sglang_port}/health 2>/dev/null) = 200 ] && echo running || echo stopped"
+                ),
+            }
+
+    # GGUF 模型 或 非 nvidia 主机: 生成 llama.cpp 后端
+    if is_gguf or not backends:
+        llama_port = next_port + 100  # llama.cpp 用偏移端口
+        gguf_path = sm["full_path"] if is_gguf else f"{models_dir}/{sm['path']}"
+        backends["llamacpp"] = {
+            "port": llama_port,
             "launch_cmd": (
-                f"docker run -d --name {sglang_container} "
-                f"--gpus all -p {sglang_port}:8000 -v {SERVER_MODELS_DIR}:/models "
-                f"lmsysorg/sglang:latest python3 -m sglang.launch_server "
-                f"--model-path {sm['full_path']} --host 0.0.0.0 --port 8000 "
-                f"--trust-remote-code --context-length 32768 --mem-fraction-static 0.70"
+                f"{llama_bin} --model {gguf_path} "
+                f"--host 0.0.0.0 --port {llama_port} "
+                f"--n-gpu-layers 99 --ctx-size 8192"
             ),
-            "stop_cmd": f"docker stop -t 2 {sglang_container} 2>/dev/null; docker rm -f {sglang_container} 2>/dev/null; true",
-            "status_cmd": (
-                f"docker ps --filter name={sglang_container} --format '{{{{.Names}}}}' 2>/dev/null "
-                f"| grep -q {sglang_container} && [ $(curl -s -o /dev/null -w '%{{http_code}}' --max-time 3 "
-                f"http://localhost:{sglang_port}/health 2>/dev/null) = 200 ] && echo running || echo stopped"
-            ),
+            "stop_cmd": f"pkill -f 'llama-server.*--port {llama_port}' 2>/dev/null; true",
+            "status_cmd": f"curl -s --max-time 3 http://localhost:{llama_port}/health 2>/dev/null | grep -q ok && echo running || echo stopped",
         }
+        if not is_gguf:
+            # 非 nvidia 主机的非 GGUF 模型（ safetensors 等）需转换，先标记不兼容
+            backends["llamacpp"]["note"] = "非 GGUF 模型需先转换为 GGUF 格式"
 
     cfg = {
         "id": model_id,
@@ -214,27 +318,14 @@ def generate_model_config(sm: dict, next_port: int) -> dict:
         "description": f"自动发现 · {sm.get('model_type', '')} · {sm.get('size', '?')}",
         "model_path": sm["full_path"],
         "huggingface_repo": "",
-        "default_backend": "vllm",
+        "host": host_id,
+        "default_backend": "llamacpp" if is_gguf else next(iter(backends), "vllm"),
         "backends": backends,
     }
     if is_nvfp4:
         cfg["incompatible_backends"] = {"sglang": "NVFP4 量化格式与 SGLang 不兼容", "llamacpp": "NVFP4 需转为 GGUF 格式"}
-
-    # 为 GGUF 模型添加 llama.cpp 后端
-    if is_gguf:
-        llama_port = next_port + 100  # llama.cpp 用偏移端口
-        gguf_path = f"{SERVER_MODELS_DIR}/{sm['path']}"
-        backends["llamacpp"] = {
-            "port": llama_port,
-            "launch_cmd": (
-                f"{LLAMA_SERVER_PATH} --model {gguf_path} "
-                f"--host 0.0.0.0 --port {llama_port} "
-                f"--n-gpu-layers 99 --ctx-size 8192"
-            ),
-            "stop_cmd": f"pkill -f 'llama-server.*--port {llama_port}' 2>/dev/null; true",
-            "status_cmd": f"curl -s --max-time 3 http://localhost:{llama_port}/health 2>/dev/null | grep -q ok && echo running || echo stopped",
-        }
-        cfg["default_backend"] = "llamacpp"
+    elif gpu_vendor != "nvidia":
+        cfg["incompatible_backends"] = {"vllm": "AMD 主机不支持 CUDA 版 vLLM", "sglang": "AMD 主机不支持 CUDA 版 SGLang"}
 
     return cfg
 
@@ -275,12 +366,20 @@ ps aux | grep -E "llama-server|ds4-server" | grep -v grep | head -5
 echo "===MEM==="
 free -g | awk "/^Mem:/{{print \$2,\$7}}"
 echo "===END==="
-'""".format(models_dir=SERVER_MODELS_DIR)
+'"""
 
 
-def scan_server_models():
-    """通过SSH扫描服务器上的模型目录、Docker容器和API端点，一次性批量获取。"""
-    raw = ssh_exec(MODEL_SCAN_CMD, timeout=20)
+def build_scan_cmd(models_dir: str) -> str:
+    return MODEL_SCAN_CMD.format(models_dir=models_dir)
+
+
+def scan_server_models(host_id: str = None, models_dir: str = None):
+    """通过SSH扫描服务器上的模型目录、Docker容器和API端点，一次性批量获取。
+    host_id 为空时使用主主机。"""
+    host_id = host_id or PRIMARY_HOST
+    if not models_dir:
+        models_dir = get_host_cfg(host_id).get("models_dir") or SERVER_MODELS_DIR
+    raw = exec_on(host_id, build_scan_cmd(models_dir), timeout=20)
 
     sections = _parse_sections(raw)
 
@@ -340,15 +439,12 @@ def scan_server_models():
             if port_match:
                 port = port_match.group(1)
                 resp_str = port_match.group(2)
-                try:
-                    resp_data = json.loads(resp_str)
-                    for m in resp_data.get("data", []):
-                        running_apis.append({
-                            "port": port,
-                            "model_id": m.get("id", "?"),
-                        })
-                except Exception:
-                    pass
+                resp_data = _safe_json_loads(resp_str, {})
+                for m in resp_data.get("data", []):
+                    running_apis.append({
+                        "port": port,
+                        "model_id": m.get("id", "?"),
+                    })
 
     # 解析 llama-server / ds4-server 进程
     llama_procs = []
@@ -371,7 +467,27 @@ def scan_server_models():
 
 
 # ============ 系统数据采集 ============
-COLLECT_CMD = r"""bash -c '
+# GPU 采集段按主机 gpu 类型生成（nvidia: nvidia-smi / amd: rocm-smi / none: 无独显）
+_GPU_NVIDIA = r'''
+echo "===GPU==="
+nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw --format=csv,noheader 2>/dev/null
+echo "===GPU_PROC==="
+nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>/dev/null || echo "none"'''
+
+_GPU_AMD = r'''
+echo "===GPU_JSON==="
+rocm-smi --showproductname --showtemp --showuse --showmemuse --showmeminfo vram --json 2>/dev/null
+echo "===GPU_PROC==="
+rocm-smi --showpids --json 2>/dev/null || echo "none"'''
+
+_GPU_NONE = '''
+echo "===GPU_PROC==="
+echo "none"'''
+
+
+def build_collect_cmd(gpu_vendor: str) -> str:
+    gpu_section = {"nvidia": _GPU_NVIDIA, "amd": _GPU_AMD}.get(gpu_vendor, _GPU_NONE)
+    return r"""bash -c '
 echo "===HOSTNAME==="
 hostname
 echo "===UPTIME==="
@@ -381,11 +497,7 @@ cat /proc/loadavg
 echo "===MEM==="
 free -m
 echo "===DISK==="
-df -h / | tail -1
-echo "===GPU==="
-nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw --format=csv,noheader 2>/dev/null
-echo "===GPU_PROC==="
-nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>/dev/null || echo "none"
+df -h / | tail -1""" + gpu_section + r'''
 echo "===THERMAL==="
 for z in /sys/class/thermal/thermal_zone*/temp; do echo "$z $(cat $z 2>/dev/null)"; done | head -4
 echo "===TOP==="
@@ -395,7 +507,166 @@ docker ps --format "{{.Names}}|{{.Status}}|{{.Image}}" 2>/dev/null
 echo "===LLAMA_PROC==="
 ps aux | grep -E "llama-server|ds4-server" | grep -v grep | head -5
 echo "===END==="
-'"""
+'
+'''
+
+
+def parse_gpu_amd(sections: dict, result: dict):
+    """解析 rocm-smi JSON 输出，填充与 nvidia 相同结构的 gpu / gpu_procs"""
+    gpu = {"index": 0, "name": "AMD GPU", "temp": 0, "util": 0, "mem_util": 0,
+           "mem_used": "N/A", "mem_total": "N/A", "power": 0}
+    data = _safe_json_loads(sections.get("GPU_JSON", "{}"), {})
+    for key, card in data.items():
+        if not isinstance(card, dict):
+            continue
+        gpu["name"] = card.get("Product Name", card.get("GPU Product Name", key)) or key
+        for ck, cv in card.items():
+            lk = ck.lower()
+            if "temperature" in lk and "edge" in lk:
+                gpu["temp"] = _to_num(str(cv))
+            elif lk.startswith("gpu use"):
+                gpu["util"] = _to_num(str(cv))
+            elif "memory activity" in lk:
+                gpu["mem_util"] = _to_num(str(cv))
+            elif "vram used memory" in lk:
+                gpu["mem_used"] = f"{_to_num(str(cv)) / 1024 ** 3:.1f}GB"
+            elif "vram total memory" in lk:
+                gpu["mem_total"] = f"{_to_num(str(cv)) / 1024 ** 3:.1f}GB"
+        break  # 仅取第一张卡
+    result["gpu"] = gpu
+
+    # AMD GPU 进程（ROCm 版本差异大，解析失败则留空）
+    pids_data = _safe_json_loads(sections.get("GPU_PROC", "{}"), {})
+    for p in pids_data.get("pids", []):
+        if isinstance(p, dict) and p.get("pid"):
+            result["gpu_procs"].append({
+                "pid": str(p.get("pid")),
+                "name": str(p.get("name") or p.get("process", "?")),
+                "mem": str(p.get("memory", "?")),
+            })
+
+
+def _parse_mem_section(text: str) -> dict:
+    """解析 MEM section"""
+    for line in text.splitlines():
+        if line.startswith("Mem:"):
+            cols = line.split()
+            if len(cols) >= 7:
+                return {
+                    "total": int(cols[1]), "used": int(cols[2]),
+                    "free": int(cols[3]), "avail": int(cols[6]),
+                    "percent": round(int(cols[2]) / int(cols[1]) * 100, 1) if int(cols[1]) > 0 else 0,
+                }
+    return {"total": 0, "used": 0, "free": 0, "avail": 0, "percent": 0}
+
+
+def _parse_disk_section(text: str) -> dict:
+    """解析 DISK section"""
+    cols = text.split()
+    if len(cols) >= 5:
+        pct = 0
+        try:
+            pct = int(cols[4].rstrip("%"))
+        except ValueError:
+            pass
+        return {"total": cols[1], "used": cols[2], "avail": cols[3], "percent": pct}
+    return {"total": "0", "used": "0", "avail": "0", "percent": 0}
+
+
+def _parse_gpu_nvidia(text: str) -> dict:
+    """解析 GPU section (nvidia-smi CSV 格式)"""
+    parts = [p.strip() for p in text.strip().split(",")]
+    if len(parts) < 5:
+        return {}
+    mem_used = parts[5] if len(parts) > 5 and parts[5] != '[N/A]' else '共享'
+    mem_total = parts[6] if len(parts) > 6 and parts[6] != '[N/A]' else '共享'
+    return {
+        "index": int(parts[0]) if parts[0].isdigit() else 0,
+        "name": parts[1],
+        "temp": _to_num(parts[2]) if len(parts) > 2 else 0,
+        "util": _to_num(parts[3]) if len(parts) > 3 else 0,
+        "mem_util": _to_num(parts[4]) if len(parts) > 4 else 0,
+        "mem_used": mem_used, "mem_total": mem_total,
+        "power": _to_num(parts[7]) if len(parts) > 7 else 0,
+    }
+
+
+def _parse_thermal_section(text: str) -> list:
+    """解析 THERMAL section"""
+    result = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            try:
+                temp_c = int(parts[1]) / 1000
+                zone = parts[0].split("/")[-2] if "/" in parts[0] else parts[0]
+                result.append({"zone": zone, "temp": round(temp_c, 1)})
+            except (ValueError, IndexError):
+                pass
+    return result
+
+
+def _parse_top_section(text: str) -> list:
+    """解析 TOP section"""
+    result = []
+    for line in text.splitlines()[1:]:
+        cols = line.split()
+        if len(cols) >= 5:
+            try:
+                result.append({
+                    "pid": cols[0], "user": cols[1],
+                    "cpu": float(cols[2]), "mem": float(cols[3]),
+                    "cmd": " ".join(cols[4:]),
+                })
+            except (ValueError, IndexError):
+                pass
+    return result
+
+
+def _parse_docker_section(text: str) -> list:
+    """解析 DOCKER section"""
+    result = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or "|" not in line:
+            continue
+        parts = line.split("|")
+        if len(parts) >= 3:
+            result.append({"name": parts[0], "status": parts[1], "image": parts[2]})
+    return result
+
+
+def _parse_native_procs(text: str) -> list:
+    """解析 LLAMA_PROC section (llama-server / ds4-server 进程)"""
+    result = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or "bash -c" in line or "grep" in line:
+            continue
+        if "llama-server" in line:
+            port_m = re.search(r'--port\s+(\d+)', line)
+            model_m = re.search(r'--model\s+(\S+)', line)
+            ctx_m = re.search(r'--ctx-size\s+(\d+)', line)
+            result.append({
+                "name": "llama-server",
+                "port": port_m.group(1) if port_m else "8080",
+                "model": os.path.basename(model_m.group(1)) if model_m else "",
+                "ctx": ctx_m.group(1) if ctx_m else "",
+            })
+        elif "ds4-server" in line:
+            port_m = re.search(r'--port\s+(\d+)', line)
+            model_m = re.search(r'(?:-m|--model)\s+(\S+)', line)
+            ctx_m = re.search(r'--ctx\s+(\d+)', line)
+            result.append({
+                "name": "ds4-server",
+                "port": port_m.group(1) if port_m else "8000",
+                "model": os.path.basename(model_m.group(1)) if model_m else "",
+                "ctx": ctx_m.group(1) if ctx_m else "",
+            })
+    return result
 
 
 def parse_raw(text: str) -> dict:
@@ -427,48 +698,19 @@ def parse_raw(text: str) -> dict:
         result["load"] = [float(p) for p in parts[:3] if re.match(r"^[\d.]+$", p)]
 
     if "MEM" in sections:
-        for line in sections["MEM"].splitlines():
-            if line.startswith("Mem:"):
-                cols = line.split()
-                if len(cols) >= 7:
-                    result["mem"] = {
-                        "total": int(cols[1]),
-                        "used": int(cols[2]),
-                        "free": int(cols[3]),
-                        "avail": int(cols[6]),
-                        "percent": round(int(cols[2]) / int(cols[1]) * 100, 1) if int(cols[1]) > 0 else 0,
-                    }
-                break
+        result["mem"] = _parse_mem_section(sections["MEM"])
 
     if "DISK" in sections:
-        cols = sections["DISK"].split()
-        if len(cols) >= 5:
-            pct = 0
-            try:
-                pct = int(cols[4].rstrip("%"))
-            except ValueError:
-                pass
-            result["disk"] = {
-                "total": cols[1], "used": cols[2], "avail": cols[3], "percent": pct,
-            }
+        result["disk"] = _parse_disk_section(sections["DISK"])
 
-    # GPU: 0, NVIDIA GB10, 43, 0 %, 0 %, [N/A], [N/A], 11.14 W
     if "GPU" in sections:
-        line = sections["GPU"].strip()
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) >= 5:
-            mem_used = parts[5] if len(parts) > 5 and parts[5] != '[N/A]' else '共享'
-            mem_total = parts[6] if len(parts) > 6 and parts[6] != '[N/A]' else '共享'
-            result["gpu"] = {
-                "index": int(parts[0]) if parts[0].isdigit() else 0,
-                "name": parts[1],
-                "temp": _to_num(parts[2]) if len(parts) > 2 else 0,
-                "util": _to_num(parts[3]) if len(parts) > 3 else 0,
-                "mem_util": _to_num(parts[4]) if len(parts) > 4 else 0,
-                "mem_used": mem_used,
-                "mem_total": mem_total,
-                "power": _to_num(parts[7]) if len(parts) > 7 else 0,
-            }
+        gpu_data = _parse_gpu_nvidia(sections["GPU"])
+        if gpu_data:
+            result["gpu"] = gpu_data
+
+    # AMD 主机：rocm-smi JSON 输出（覆盖默认 GPU 信息）
+    if "GPU_JSON" in sections:
+        parse_gpu_amd(sections, result)
 
     if "GPU_PROC" in sections:
         for line in sections["GPU_PROC"].splitlines():
@@ -480,93 +722,66 @@ def parse_raw(text: str) -> dict:
                 result["gpu_procs"].append({"pid": parts[0], "name": parts[1], "mem": parts[2]})
 
     if "THERMAL" in sections:
-        for line in sections["THERMAL"].splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split()
-            if len(parts) >= 2:
-                try:
-                    temp_c = int(parts[1]) / 1000
-                    zone = parts[0].split("/")[-2] if "/" in parts[0] else parts[0]
-                    result["thermal"].append({"zone": zone, "temp": round(temp_c, 1)})
-                except (ValueError, IndexError):
-                    pass
+        result["thermal"] = _parse_thermal_section(sections["THERMAL"])
 
     if "TOP" in sections:
-        for line in sections["TOP"].splitlines()[1:]:
-            cols = line.split()
-            if len(cols) >= 5:
-                try:
-                    result["top_procs"].append({
-                        "pid": cols[0], "user": cols[1],
-                        "cpu": float(cols[2]), "mem": float(cols[3]),
-                        "cmd": " ".join(cols[4:]),
-                    })
-                except (ValueError, IndexError):
-                    pass
+        result["top_procs"] = _parse_top_section(sections["TOP"])
 
     if "DOCKER" in sections:
-        for line in sections["DOCKER"].splitlines():
-            line = line.strip()
-            if not line or "|" not in line:
-                continue
-            parts = line.split("|")
-            if len(parts) >= 3:
-                result["docker"].append({"name": parts[0], "status": parts[1], "image": parts[2]})
+        result["docker"] = _parse_docker_section(sections["DOCKER"])
 
     if "LLAMA_PROC" in sections:
-        for line in sections["LLAMA_PROC"].splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            if "bash -c" in line or "grep" in line:
-                continue
-            if "llama-server" in line:
-                port_m = re.search(r'--port\s+(\d+)', line)
-                model_m = re.search(r'--model\s+(\S+)', line)
-                ctx_m = re.search(r'--ctx-size\s+(\d+)', line)
-                result["native_procs"].append({
-                    "name": "llama-server",
-                    "port": port_m.group(1) if port_m else "8080",
-                    "model": os.path.basename(model_m.group(1)) if model_m else "",
-                    "ctx": ctx_m.group(1) if ctx_m else "",
-                })
-            elif "ds4-server" in line:
-                port_m = re.search(r'--port\s+(\d+)', line)
-                model_m = re.search(r'(?:-m|--model)\s+(\S+)', line)
-                ctx_m = re.search(r'--ctx\s+(\d+)', line)
-                result["native_procs"].append({
-                    "name": "ds4-server",
-                    "port": port_m.group(1) if port_m else "8000",
-                    "model": os.path.basename(model_m.group(1)) if model_m else "",
-                    "ctx": ctx_m.group(1) if ctx_m else "",
-                })
+        result["native_procs"] = _parse_native_procs(sections["LLAMA_PROC"])
 
     return result
 
 
+def _collect_host(h: dict) -> dict:
+    """采集单台主机数据（供线程池调用）"""
+    hid = h["id"]
+    try:
+        raw = exec_on(hid, build_collect_cmd(h.get("gpu", "none")), timeout=10)
+        parsed = parse_raw(raw)
+        parsed["host"] = hid
+        parsed["host_name"] = h.get("name", hid)
+        parsed["gpu_vendor"] = h.get("gpu", "none")
+        parsed["is_primary"] = hid == PRIMARY_HOST
+        return parsed
+    except Exception as e:
+        print(f"[COLLECT] {hid} ERROR: {e}", flush=True)
+        _handle_ssh_error(hid, "collect_loop 异常")
+        return {
+            "host": hid, "host_name": h.get("name", hid),
+            "status": "error", "error": str(e)[:200],
+        }
+
+
 def collect_loop():
-    """系统数据采集线程"""
+    """系统数据采集线程 — 并行遍历所有启用的主机采集"""
     while True:
-        try:
-            raw = ssh_exec(COLLECT_CMD, timeout=10)
-            parsed = parse_raw(raw)
+        enabled_hosts = [h for h in HOSTS if h.get("enabled")]
+        hosts_data = {}
 
-            with cache_lock:
-                cache["data"] = parsed
-                cache["status"] = "ok"
-                cache["last_collect_at"] = time.time()
-                cache["collect_count"] += 1
-                cache["last_error"] = ""
+        if len(enabled_hosts) <= 1:
+            for h in enabled_hosts:
+                hosts_data[h["id"]] = _collect_host(h)
+        else:
+            with ThreadPoolExecutor(max_workers=len(enabled_hosts)) as pool:
+                futures = {pool.submit(_collect_host, h): h["id"] for h in enabled_hosts}
+                for fut in as_completed(futures):
+                    hosts_data[futures[fut]] = fut.result()
 
-        except Exception as e:
-            with cache_lock:
-                cache["fail_count"] += 1
-                cache["status"] = "error"
-                cache["last_error"] = str(e)[:200]
-            print(f"[COLLECT] ERROR: {e}", flush=True)
-            _reset_ssh("collect_loop 异常")
+        primary_data = hosts_data.get(PRIMARY_HOST) or next(iter(hosts_data.values()), None)
+        ok_count = sum(1 for d in hosts_data.values() if d.get("status") != "error")
+
+        with cache_lock:
+            cache["hosts"] = hosts_data
+            cache["data"] = primary_data
+            cache["status"] = "ok" if primary_data and primary_data.get("status") != "error" else "error"
+            cache["last_collect_at"] = time.time()
+            cache["collect_count"] += 1
+            cache["fail_count"] += len(hosts_data) - ok_count
+            cache["last_error"] = ""
 
         time.sleep(COLLECT_INTERVAL)
 
@@ -581,6 +796,10 @@ def send_alert(message: str):
         return
     alert_state["last_alert_time"] = now
     try:
+        # 仅允许 https webhook，防 SSRF（企业微信/钉钉/Slack 均为 https）
+        if not ALERT_WEBHOOK.startswith("https://"):
+            print("[ALERT] 已跳过非 https 的 webhook 配置", flush=True)
+            return
         # 通用 JSON 格式（兼容企业微信/钉钉/Slack）
         payload = json.dumps({
             "msgtype": "text",
@@ -625,8 +844,8 @@ MEM_WARNING_GB = 6    # 可用内存低于此值 → 发送告警
 mem_protect_state = {"last_action_time": 0, "last_warning_time": 0}
 
 
-def check_memory_protection(mem_info: dict, running_models: list):
-    """检查内存，危急时自动停止模型防止 OOM 死机"""
+def check_memory_protection(mem_info: dict, running_models: list, host_id: str = None):
+    """检查内存，危急时自动停止模型防止 OOM 死机（按主机路由停止命令）"""
     avail_gb = mem_info.get("avail_gb", 0)
     total_gb = mem_info.get("total_gb", 0)
     if not avail_gb:
@@ -639,14 +858,10 @@ def check_memory_protection(mem_info: dict, running_models: list):
         if now - mem_protect_state["last_action_time"] > 60:
             mem_protect_state["last_action_time"] = now
             names = [m.get("id", "?") for m in running_models]
-            print(f"[MEM-PROTECT] ⚠️ 可用内存仅 {avail_gb}GB < {MEM_CRITICAL_GB}GB，自动停止: {names}", flush=True)
+            print(f"[MEM-PROTECT] ⚠️ {host_id or PRIMARY_HOST} 可用内存仅 {avail_gb}GB < {MEM_CRITICAL_GB}GB，自动停止: {names}", flush=True)
             for m in running_models:
-                for b_cfg in m.get("backends", {}).values():
-                    try:
-                        ssh_exec(b_cfg.get("stop_cmd", "true"), timeout=10)
-                    except Exception:
-                        pass
-            send_alert(f"内存危急！可用仅 {avail_gb}GB，已自动停止所有模型")
+                _stop_all_backends(m, host_id)
+            send_alert(f"内存危急（{host_id or PRIMARY_HOST}）！可用仅 {avail_gb}GB，已自动停止所有模型")
 
     # 警告
     elif avail_gb < MEM_WARNING_GB and running_models:
@@ -671,6 +886,17 @@ def _find_litellm_cmd() -> str:
     return "python3 -m litellm"
 
 
+def _restart_litellm_process():
+    """pkill 旧进程 + nohup 启动新进程（供 sync 和手动重启共用）"""
+    ssh_exec("pkill -f 'litellm --config' 2>/dev/null; sleep 2", timeout=10)
+    start_cmd = _find_litellm_cmd()
+    ssh_exec(
+        f"nohup {start_cmd} --config /tmp/litellm_config.yaml "
+        "--port 4000 --host 0.0.0.0 > /tmp/litellm.log 2>&1 &",
+        timeout=10
+    )
+
+
 def sync_litellm_config(active_model_id, models):
     """当模型运行状态变化时，自动更新 LiteLLM 配置并重启"""
     if not active_model_id:
@@ -688,13 +914,14 @@ def sync_litellm_config(active_model_id, models):
         return
 
     model_path = model.get("model_path", "")
-    # 生成 LiteLLM 配置
+    # 生成 LiteLLM 配置（api_key 从环境变量读取，本地推理网关默认留空）
+    litellm_api_key = os.environ.get("SPARK_LITELLM_API_KEY", "")
     litellm_cfg = f"""model_list:
   - model_name: default
     litellm_params:
       model: openai/{model_path}
       api_base: http://127.0.0.1:{port}/v1
-      api_key: "not-needed"
+      api_key: "{litellm_api_key}"
 """
     try:
         # 检查配置是否已一致
@@ -708,200 +935,254 @@ def sync_litellm_config(active_model_id, models):
         print(f"[LITELLM] 配置已更新 -> port {port}", flush=True)
 
         # 重启 LiteLLM
-        ssh_exec("pkill -f 'litellm --config' 2>/dev/null; sleep 1", timeout=8)
-        start_cmd = _find_litellm_cmd()
-        ssh_exec(
-            f"nohup {start_cmd} "
-            "--config /tmp/litellm_config.yaml --port 4000 --host 0.0.0.0 "
-            "> /tmp/litellm.log 2>&1 &",
-            timeout=8
-        )
+        _restart_litellm_process()
         print(f"[LITELLM] 已重启，指向 {model_path} (port {port})", flush=True)
     except Exception as e:
         print(f"[LITELLM] 同步失败: {e}", flush=True)
 
 
 # ============ 模型管理 ============
-def model_status_loop():
-    """定期检查模型运行状态 — 从服务器实时发现模型并合并配置"""
-    while True:
-        try:
-            # 一次性批量SSH获取：Docker容器 + 模型目录扫描 + API端点检测 + llama进程
-            containers, server_models, running_apis, llama_procs, mem_info = scan_server_models()
+def _auto_remove_missing(config_models, server_paths, host_models_dir):
+    """自动删除配置中有但服务器上不存在的模型（仅管理目录内）"""
+    def _in_managed_dir(path):
+        return path.startswith("/models/") or path.startswith(host_models_dir)
+    removed = [m for m in config_models if _in_managed_dir(m.get("model_path", "")) and m.get("model_path", "") not in server_paths]
+    if not removed:
+        return config_models, False
+    result = [m for m in config_models if m.get("model_path", "") in server_paths]
+    for rm in removed:
+        print(f"[CONFIG] 自动移除不存在的模型: {rm['id']} ({rm.get('model_path','')})", flush=True)
+    return result, True
 
-            config_models = load_models_config()
+
+def _auto_add_discovered(config_models, server_models, config_paths, hid):
+    """自动添加服务器上有但配置中没有的模型"""
+    used_ports = set()
+    for m in config_models:
+        for b_cfg in m.get("backends", {}).values():
+            if b_cfg.get("port"):
+                used_ports.add(b_cfg["port"])
+    next_port = 8010
+    changed = False
+
+    for sm in server_models:
+        if sm["full_path"] not in config_paths:
+            while next_port in used_ports:
+                next_port += 1
+            new_cfg = generate_model_config(sm, next_port, host_id=hid)
+            config_models.append(new_cfg)
+            config_paths[sm["full_path"]] = new_cfg
+            used_ports.add(next_port)
+            next_port += 1
+            print(f"[CONFIG] {hid} 自动添加发现的模型: {new_cfg['id']} (port {next(iter(new_cfg['backends'].values()))['port']})", flush=True)
+            changed = True
+
+    # 自动更新已配置模型的容量/类型信息
+    for sm in server_models:
+        cfg_model = config_paths.get(sm["full_path"])
+        if cfg_model and sm.get("size"):
+            new_desc = f"自动发现 · {sm.get('model_type', '')} · {sm['size']}"
+            if cfg_model.get("description", "") != new_desc and "自动发现" in cfg_model.get("description", ""):
+                cfg_model["description"] = new_desc
+                changed = True
+
+    return config_models, config_paths, changed
+
+
+def _detect_backend_status(model, containers, running_apis, llama_procs):
+    """检测单个模型所有后端的运行状态，返回 (backend_statuses, backend_loading, status, active_backend)"""
+    backends = model.get("backends", {})
+    backend_statuses = {}
+    backend_loading = {}
+
+    for b_name, b_cfg in backends.items():
+        container = b_cfg.get("container_name", "")
+        port = b_cfg.get("port")
+        if not port:
+            backend_statuses[b_name] = False
+            backend_loading[b_name] = False
+            continue
+
+        if b_name in ("llamacpp", "ds4"):
+            proc_running = any(p["port"] == str(port) for p in llama_procs)
+            api_ok = any(r["port"] == str(port) for r in running_apis)
+            backend_statuses[b_name] = proc_running and api_ok
+            backend_loading[b_name] = proc_running and not api_ok
+        else:
+            container_running = any(c["name"] == container for c in containers)
+            api_ok = False
+            if container_running:
+                api_ok = any(r["port"] == str(port) for r in running_apis)
+            backend_statuses[b_name] = container_running and api_ok
+            backend_loading[b_name] = container_running and not api_ok
+
+    any_running = any(backend_statuses.values())
+    any_loading = any(backend_loading.values())
+    running_backend = next((b for b, s in backend_statuses.items() if s), None)
+    loading_backend = next((b for b, s in backend_loading.items() if s), None)
+
+    if any_running:
+        status = "running"
+    elif any_loading:
+        status = "loading"
+    else:
+        status = "stopped"
+
+    return backend_statuses, backend_loading, status, running_backend or loading_backend
+
+
+def _build_discovered_models(server_models, config_paths, running_apis, hid):
+    """构建未配置但在服务器上发现的模型列表"""
+    discovered_list = []
+    active = None
+    for sm in server_models:
+        if sm["full_path"] not in config_paths:
+            matching_api = next(
+                (r for r in running_apis
+                 if r["model_id"] == sm["name"] or sm["name"] in r["model_id"]
+                 or sm["path"] in r["model_id"]),
+                None
+            )
+            is_running = matching_api is not None
+            discovered = {
+                "id": f"discovered-{hid}-{sm['name']}",
+                "name": sm["name"],
+                "description": f"服务器发现的模型 · {sm['model_type']}" if sm["model_type"] else "服务器发现的模型（未配置启动参数）",
+                "model_path": sm["full_path"],
+                "host": hid,
+                "size": sm["size"],
+                "model_type": sm["model_type"],
+                "configured": False,
+                "exists_on_server": True,
+                "status": "running" if is_running else "available",
+                "backends": {},
+                "backend_statuses": {},
+                "active_backend": f"port:{matching_api['port']}" if matching_api else None,
+            }
+            discovered_list.append(discovered)
+            if is_running and active is None:
+                active = discovered["id"]
+    return discovered_list, active
+
+
+def _refresh_host_models(hid: str):
+    """刷新一台主机上的模型状态：扫描 + 自动增删配置 + 状态检测
+    返回 (updated_models, active_model_id, mem_info)"""
+    full_config = load_models_config()
+    config_models = [m for m in full_config if model_host(m) == hid]
+    host_models_dir = get_host_cfg(hid).get("models_dir") or SERVER_MODELS_DIR
+
+    containers, server_models, running_apis, llama_procs, mem_info = scan_server_models(hid)
+
+    config_paths = {m.get("model_path", ""): m for m in config_models}
+    server_paths = {s["full_path"] for s in server_models}
+
+    # 自动删除不存在的模型
+    if server_models or containers:
+        config_models, removed = _auto_remove_missing(config_models, server_paths, host_models_dir)
+        if removed:
             config_paths = {m.get("model_path", ""): m for m in config_models}
-            server_paths = {s["full_path"] for s in server_models}
+            config_changed = True
+        else:
             config_changed = False
+    else:
+        config_changed = False
 
-            # === 自动删除：配置中有但服务器上不存在的模型 ===
-            # 安全保护：如果扫描结果为空（可能SSH超时），跳过删除操作
-            # 只检查标准模型目录下的模型，外部路径（如 ds4）不受影响
-            if server_models or containers:
-                def _in_managed_dir(path):
-                    return path.startswith("/models/") or path.startswith(SERVER_MODELS_DIR)
-                removed = [m for m in config_models if _in_managed_dir(m.get("model_path", "")) and m.get("model_path", "") not in server_paths]
-                if removed:
-                    config_models = [m for m in config_models if m.get("model_path", "") in server_paths]
-                    config_paths = {m.get("model_path", ""): m for m in config_models}
-                    for rm in removed:
-                        print(f"[CONFIG] 自动移除不存在的模型: {rm['id']} ({rm.get('model_path','')})", flush=True)
-                    config_changed = True
+    # 自动添加发现的模型
+    config_models, config_paths, added = _auto_add_discovered(config_models, server_models, config_paths, hid)
+    config_changed = config_changed or added
 
-            # === 自动添加：服务器上有但配置中没有的模型 ===
-            used_ports = set()
-            for m in config_models:
-                for b_cfg in m.get("backends", {}).values():
-                    if b_cfg.get("port"):
-                        used_ports.add(b_cfg["port"])
-            next_port = 8010  # 自动分配端口起始
+    # 写回配置文件
+    if config_changed:
+        other = [m for m in full_config if model_host(m) != hid]
+        save_models_config(other + config_models)
 
-            for sm in server_models:
-                if sm["full_path"] not in config_paths:
-                    while next_port in used_ports:
-                        next_port += 1
-                    new_cfg = generate_model_config(sm, next_port)
-                    config_models.append(new_cfg)
-                    config_paths[sm["full_path"]] = new_cfg
-                    used_ports.add(next_port)
-                    next_port += 1
-                    print(f"[CONFIG] 自动添加发现的模型: {new_cfg['id']} (port {new_cfg['backends']['vllm']['port']})", flush=True)
-                    config_changed = True
+    updated_models = []
+    active = None
 
-            # === 自动更新：已配置模型的容量/类型信息 ===
-            for sm in server_models:
-                cfg_model = config_paths.get(sm["full_path"])
-                if cfg_model and sm.get("size"):
-                    new_desc = f"自动发现 · {sm.get('model_type', '')} · {sm['size']}"
-                    if cfg_model.get("description", "") != new_desc and "自动发现" in cfg_model.get("description", ""):
-                        cfg_model["description"] = new_desc
-                        config_changed = True
+    # 处理已配置的模型
+    for model in config_models:
+        model_path = model.get("model_path", "")
+        server_info = next((s for s in server_models if s["full_path"] == model_path), None)
+        backends = model.get("backends", {})
 
-            # 写回配置文件
-            if config_changed:
-                save_models_config(config_models)
+        backend_statuses, backend_loading, status, active_backend = _detect_backend_status(
+            model, containers, running_apis, llama_procs
+        )
 
-            updated_models = []
-            active = None
+        model_status = {
+            "id": model["id"],
+            "name": model.get("name", model["id"]),
+            "description": model.get("description", ""),
+            "model_path": model_path,
+            "host": model_host(model),
+            "default_backend": model.get("default_backend", "vllm"),
+            "incompatible_backends": model.get("incompatible_backends"),
+            "status": status,
+            "active_backend": active_backend,
+            "backend_statuses": backend_statuses,
+            "backend_loading": backend_loading,
+            "configured": True,
+            "size": server_info["size"] if server_info else "?",
+            "model_type": server_info["model_type"] if server_info else "",
+            "exists_on_server": server_info is not None,
+            "backends": {bn: {"port": bc.get("port"), "container_name": bc.get("container_name", ""), "stop_cmd": bc.get("stop_cmd", "")} for bn, bc in backends.items()},
+        }
+        updated_models.append(model_status)
 
-            # 处理已配置的模型
-            for model in config_models:
-                model_path = model.get("model_path", "")
-                server_info = next((s for s in server_models if s["full_path"] == model_path), None)
+        if status in ("running", "loading") and active is None:
+            active = model["id"]
 
-                backends = model.get("backends", {})
-                backend_statuses = {}
-                backend_loading = {}  # 跟踪加载中状态
+    # 添加未配置的发现模型
+    disc_models, disc_active = _build_discovered_models(server_models, config_paths, running_apis, hid)
+    updated_models.extend(disc_models)
+    if disc_active and active is None:
+        active = disc_active
 
-                for b_name, b_cfg in backends.items():
-                    container = b_cfg.get("container_name", "")
-                    port = b_cfg.get("port")
-                    if not port:
-                        backend_statuses[b_name] = False
-                        backend_loading[b_name] = False
-                        continue
+    return updated_models, active, mem_info
 
-                    if b_name in ("llamacpp", "ds4"):
-                        # 原生进程后端: 通过进程 + API 检测
-                        proc_running = any(p["port"] == str(port) for p in llama_procs)
-                        api_ok = any(r["port"] == str(port) for r in running_apis)
-                        backend_statuses[b_name] = proc_running and api_ok
-                        backend_loading[b_name] = proc_running and not api_ok
-                    else:
-                        # Docker 后端: 容器 + API 检测
-                        container_running = any(c["name"] == container for c in containers)
-                        api_ok = False
-                        if container_running:
-                            api_ok = any(r["port"] == str(port) for r in running_apis)
-                        backend_statuses[b_name] = container_running and api_ok
-                        backend_loading[b_name] = container_running and not api_ok
 
-                any_running = any(backend_statuses.values())
-                any_loading = any(backend_loading.values())
-                running_backend = next((b for b, s in backend_statuses.items() if s), None)
-                loading_backend = next((b for b, s in backend_loading.items() if s), None)
+def model_status_loop():
+    """定期检查模型运行状态 — 遍历启用的主机，实时发现模型并合并配置"""
+    while True:
+        all_models = []
+        active = None
+        primary_mem = {}
+        try:
+            for h in [x for x in HOSTS if x.get("enabled")]:
+                hid = h["id"]
+                try:
+                    host_models, host_active, mem_info = _refresh_host_models(hid)
+                    all_models.extend(host_models)
+                    if host_active and active is None:
+                        active = host_active
+                    if hid == PRIMARY_HOST:
+                        primary_mem = mem_info
 
-                # 三态判断: running > loading > stopped
-                if any_running:
-                    status = "running"
-                elif any_loading:
-                    status = "loading"
-                else:
-                    status = "stopped"
-
-                model_status = {
-                    "id": model["id"],
-                    "name": model.get("name", model["id"]),
-                    "description": model.get("description", ""),
-                    "model_path": model_path,
-                    "default_backend": model.get("default_backend", "vllm"),
-                    "incompatible_backends": model.get("incompatible_backends"),
-                    "status": status,
-                    "active_backend": running_backend or loading_backend,
-                    "backend_statuses": backend_statuses,
-                    "backend_loading": backend_loading,
-                    "configured": True,
-                    "size": server_info["size"] if server_info else "?",
-                    "model_type": server_info["model_type"] if server_info else "",
-                    "exists_on_server": server_info is not None,
-                    # 保留 backends 供内存保护停止用（仅 stop_cmd）
-                    "backends": {bn: {"port": bc.get("port"), "container_name": bc.get("container_name", ""), "stop_cmd": bc.get("stop_cmd", "")} for bn, bc in backends.items()},
-                }
-                updated_models.append(model_status)
-
-                if (any_running or any_loading) and active is None:
-                    active = model["id"]
-
-            # 添加未配置但在服务器上发现的模型
-            for sm in server_models:
-                if sm["full_path"] not in config_paths:
-                    # 检查是否有API在服务此模型
-                    matching_api = next(
-                        (r for r in running_apis
-                         if r["model_id"] == sm["name"] or sm["name"] in r["model_id"]
-                         or sm["path"] in r["model_id"]),
-                        None
-                    )
-                    is_running = matching_api is not None
-
-                    discovered = {
-                        "id": f"discovered-{sm['name']}",
-                        "name": sm["name"],
-                        "description": f"服务器发现的模型 · {sm['model_type']}" if sm["model_type"] else "服务器发现的模型（未配置启动参数）",
-                        "model_path": sm["full_path"],
-                        "size": sm["size"],
-                        "model_type": sm["model_type"],
-                        "configured": False,
-                        "exists_on_server": True,
-                        "status": "running" if is_running else "available",
-                        "backends": {},
-                        "backend_statuses": {},
-                        "active_backend": f"port:{matching_api['port']}" if matching_api else None,
-                    }
-                    updated_models.append(discovered)
-
-                    if is_running and active is None:
-                        active = discovered["id"]
-
-            # 内存自动保护（危急时自动停止模型防 OOM）
-            running_list = [m for m in updated_models if m.get("status") in ("running", "loading")]
-            check_memory_protection(mem_info, running_list)
+                    # 每台主机独立内存保护（危急时停止该主机上的模型）
+                    running_list = [m for m in host_models if m.get("status") in ("running", "loading")]
+                    check_memory_protection(mem_info, running_list, host_id=hid)
+                except Exception as e:
+                    print(f"[MODEL] {hid} ERROR: {e}", flush=True)
+                    if isinstance(e, (ConnectionError, OSError)):
+                        _handle_ssh_error(hid, "model_status_loop 异常")
 
             with models_lock:
-                models_state["models"] = updated_models
+                models_state["models"] = all_models
+                models_state["slim_models"] = _build_slim_models(all_models)
                 models_state["active_model"] = active
                 models_state["last_update"] = time.time()
-                models_state["memory"] = mem_info
+                models_state["memory"] = primary_mem
 
             # 健康告警检测
-            check_model_alert(active, updated_models)
-            # LiteLLM 自动联动
-            sync_litellm_config(active, updated_models)
+            check_model_alert(active, all_models)
+            # LiteLLM 自动联动（LiteLLM 仅部署在主主机）
+            active_model = next((m for m in all_models if m.get("id") == active), None)
+            if active_model and model_host(active_model) == PRIMARY_HOST:
+                sync_litellm_config(active, all_models)
 
         except Exception as e:
             print(f"[MODEL] ERROR: {e}", flush=True)
-            if isinstance(e, (ConnectionError, OSError)):
-                _reset_ssh("model_status_loop 异常")
 
         # 断连时降低轮询频率，避免无效压力
         sleep_time = 10 if ssh_state["status"] == "connected" else 30
@@ -934,17 +1215,11 @@ def litellm_status_loop():
             healthy_count = unhealthy_count = 0
             models_list = []
             if litellm_running:
-                try:
-                    health = json.loads(sections.get("HEALTH", "{}"))
-                    healthy_count = health.get("healthy_count", 0)
-                    unhealthy_count = health.get("unhealthy_count", 0)
-                except Exception:
-                    pass
-                try:
-                    models_data = json.loads(sections.get("MODELS", "{}"))
-                    models_list = [m.get("id", "?") for m in models_data.get("data", [])]
-                except Exception:
-                    pass
+                health = _safe_json_loads(sections.get("HEALTH", "{}"), {})
+                healthy_count = health.get("healthy_count", 0)
+                unhealthy_count = health.get("unhealthy_count", 0)
+                models_data = _safe_json_loads(sections.get("MODELS", "{}"), {})
+                models_list = [m.get("id", "?") for m in models_data.get("data", [])]
 
             with litellm_lock:
                 litellm_state["running"] = litellm_running
@@ -957,7 +1232,7 @@ def litellm_status_loop():
         except Exception as e:
             print(f"[LITELLM] ERROR: {e}", flush=True)
             if isinstance(e, (ConnectionError, OSError)):
-                _reset_ssh("litellm_status_loop 异常")
+                _handle_ssh_error(PRIMARY_HOST, "litellm_status_loop 异常")
 
         sleep_time = 15 if ssh_state["status"] == "connected" else 30
         time.sleep(sleep_time)
@@ -967,13 +1242,7 @@ def litellm_status_loop():
 def restart_litellm() -> dict:
     """重启 LiteLLM"""
     try:
-        ssh_exec("pkill -f 'litellm --config' 2>/dev/null; sleep 2", timeout=10)
-        start_cmd = _find_litellm_cmd()
-        ssh_exec(
-            f"nohup {start_cmd} --config /tmp/litellm_config.yaml "
-            "--port 4000 --host 0.0.0.0 > /tmp/litellm.log 2>&1 &",
-            timeout=10
-        )
+        _restart_litellm_process()
         return {"success": True, "message": "LiteLLM 正在重启..."}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -1082,78 +1351,61 @@ def switch_model(model_id: str, backend: str = None) -> dict:
     return _launch_model(model_id, backend, action="切换")
 
 
-def _launch_model(model_id: str, backend: str = None, action: str = "启动") -> dict:
-    """统一的模型启动/切换逻辑（停止其他模型 → 安全检查 → 启动目标）"""
-    if not start_lock.acquire(timeout=120):
-        return {"success": False, "error": "启动锁超时（120s），请重启监控服务"}
-    try:
-        models = load_models_config()
-        model = next((m for m in models if m["id"] == model_id), None)
-        if not model:
-            return {"success": False, "error": f"Model {model_id} not found"}
+def _stop_other_models_on_host(models, model_id, host_id, backends, target_backend):
+    """停止同主机上其他模型及当前模型的其他后端，返回是否停止了任何进程"""
+    running_raw = exec_on(host_id, "docker ps --format '{{{{.Names}}}}' 2>/dev/null", timeout=5).strip()
+    running_containers = set(running_raw.splitlines()) if running_raw else set()
 
-        if not backend:
-            backend = model.get("default_backend", "vllm")
-        backends = model.get("backends", {})
-        if backend not in backends:
-            backend = model.get("default_backend", next(iter(backends), None))
-            if not backend or backend not in backends:
-                return {"success": False, "error": "该模型没有可用后端"}
-
-        # 停止其他运行中的模型（释放显存）
-        running_raw = ssh_exec("docker ps --format '{{{{.Names}}}}' 2>/dev/null", timeout=5).strip()
-        running_containers = set(running_raw.splitlines()) if running_raw else set()
-
-        stopped_any = False
-        for m in models:
-            if m["id"] != model_id:
-                for b_cfg in m.get("backends", {}).values():
-                    cname = b_cfg.get("container_name", "")
-                    if (cname and cname in running_containers) or (not cname and b_cfg.get("stop_cmd")):
-                        try:
-                            ssh_exec(b_cfg.get("stop_cmd", "true"), timeout=10)
-                            stopped_any = True
-                        except Exception:
-                            pass
-        # 停止当前模型的其他后端
-        for b_name, b_cfg in backends.items():
-            if b_name != backend:
+    stopped_any = False
+    for m in models:
+        if m["id"] != model_id and model_host(m) == host_id:
+            for b_cfg in m.get("backends", {}).values():
                 cname = b_cfg.get("container_name", "")
-                if cname and cname in running_containers:
+                if (cname and cname in running_containers) or (not cname and b_cfg.get("stop_cmd")):
                     try:
-                        ssh_exec(b_cfg.get("stop_cmd", "true"), timeout=10)
+                        exec_on(host_id, b_cfg.get("stop_cmd", "true"), timeout=10)
                         stopped_any = True
                     except Exception:
                         pass
-        if stopped_any:
-            time.sleep(5)
+    # 停止当前模型的其他后端
+    for b_name, b_cfg in backends.items():
+        if b_name != target_backend:
+            cname = b_cfg.get("container_name", "")
+            if cname and cname in running_containers:
+                try:
+                    exec_on(host_id, b_cfg.get("stop_cmd", "true"), timeout=10)
+                    stopped_any = True
+                except Exception:
+                    pass
+    return stopped_any
 
-        # 内存检查（大模型专用门槛）
-        mem_out = ssh_exec("free -g | awk '/^Mem:/{print $2,$7}'", timeout=5).strip()
-        try:
-            parts = mem_out.split()
-            total_gb, avail_gb = int(parts[0]), int(parts[1])
-        except (ValueError, TypeError, IndexError):
-            total_gb, avail_gb = 0, 0
 
-        # 从 description 提取模型大小（如 "96G"）
-        model_size_gb = 0
-        desc = model.get("description", "")
-        size_m = re.search(r'(\d+)\s*G', desc)
-        if size_m:
-            model_size_gb = int(size_m.group(1))
+def _check_launch_safety(host_id, model, gpu_vendor):
+    """检查内存和 GPU 显存是否满足启动条件，返回 (ok, error_msg)"""
+    mem_out = exec_on(host_id, "free -g | awk '/^Mem:/{print $2,$7}'", timeout=5).strip()
+    try:
+        parts = mem_out.split()
+        total_gb, avail_gb = int(parts[0]), int(parts[1])
+    except (ValueError, TypeError, IndexError):
+        total_gb, avail_gb = 0, 0
 
-        if model_size_gb > 50:
-            # 大模型：需要 model_size + 15GB 余量（KV cache + 系统）
-            required = model_size_gb + 15
-            if avail_gb < required:
-                return {"success": False, "error": f"大模型保护：{model_size_gb}GB 模型需要至少 {required}GB 可用内存，当前仅 {avail_gb}GB"}
-            print(f"[LAUNCH] 大模型安全检查通过: 模型{model_size_gb}GB, 可用{avail_gb}GB, 需要{required}GB", flush=True)
-        elif avail_gb < 10:
-            return {"success": False, "error": f"可用内存仅 {avail_gb}GB，不足 10GB"}
+    model_size_gb = 0
+    desc = model.get("description", "")
+    size_m = re.search(r'(\d+)\s*G', desc)
+    if size_m:
+        model_size_gb = int(size_m.group(1))
 
-        # GPU 显存检查
-        gpu_out = ssh_exec(
+    if model_size_gb > 50:
+        required = model_size_gb + 15
+        if avail_gb < required:
+            return False, f"大模型保护：{model_size_gb}GB 模型需要至少 {required}GB 可用内存，当前仅 {avail_gb}GB"
+        print(f"[LAUNCH] 大模型安全检查通过: 模型{model_size_gb}GB, 可用{avail_gb}GB, 需要{required}GB", flush=True)
+    elif avail_gb < 10:
+        return False, f"可用内存仅 {avail_gb}GB，不足 10GB"
+
+    if gpu_vendor == "nvidia":
+        gpu_out = exec_on(
+            host_id,
             "nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -1",
             timeout=5
         ).strip()
@@ -1163,16 +1415,49 @@ def _launch_model(model_id: str, backend: str = None, action: str = "启动") ->
                 if len(parts) == 2:
                     gpu_used, gpu_total = float(parts[0]), float(parts[1])
                     if gpu_total > 0 and (gpu_used / gpu_total) > 0.90:
-                        return {"success": False, "error": f"GPU显存 {gpu_used:.0f}/{gpu_total:.0f} MiB (>90%)"}
+                        return False, f"GPU显存 {gpu_used:.0f}/{gpu_total:.0f} MiB (>90%)"
             except (ValueError, TypeError):
                 pass
+
+    return True, ""
+
+
+def _launch_model(model_id: str, backend: str = None, action: str = "启动") -> dict:
+    """统一的模型启动/切换逻辑（停止其他模型 → 安全检查 → 启动目标）"""
+    if not start_lock.acquire(timeout=120):
+        return {"success": False, "error": "启动锁超时（120s），请重启监控服务"}
+    try:
+        models = load_models_config()
+        model = next((m for m in models if m["id"] == model_id), None)
+        if not model:
+            return {"success": False, "error": f"Model {model_id} not found"}
+        host_id = model_host(model)
+        host_cfg = get_host_cfg(host_id)
+        gpu_vendor = host_cfg.get("gpu", "nvidia")
+
+        if not backend:
+            backend = model.get("default_backend", "vllm")
+        backends = model.get("backends", {})
+        if backend not in backends:
+            backend = model.get("default_backend", next(iter(backends), None))
+            if not backend or backend not in backends:
+                return {"success": False, "error": "该模型没有可用后端"}
+
+        # 停止其他模型释放显存
+        if _stop_other_models_on_host(models, model_id, host_id, backends, backend):
+            time.sleep(5)
+
+        # 安全检查
+        ok, err = _check_launch_safety(host_id, model, gpu_vendor)
+        if not ok:
+            return {"success": False, "error": err}
 
         # 启动
         launch_cmd = backends[backend]['launch_cmd']
         if not launch_cmd.startswith("docker run"):
             launch_cmd = f"nohup {launch_cmd} > /tmp/{model_id}-{backend}.log 2>&1 &"
-        ssh_exec(launch_cmd, timeout=15)
-        return {"success": True, "message": f"{action} {model_id} ({backend})...", "backend": backend}
+        exec_on(host_id, launch_cmd, timeout=15)
+        return {"success": True, "message": f"{action} {model_id} ({backend})...", "backend": backend, "host": host_id}
     except Exception as e:
         return {"success": False, "error": str(e)}
     finally:
@@ -1185,11 +1470,7 @@ def stop_model(model_id: str) -> dict:
     if not model:
         return {"success": False, "error": f"Model {model_id} not found"}
     try:
-        for b_cfg in model.get("backends", {}).values():
-            try:
-                ssh_exec(b_cfg.get("stop_cmd", "true"), timeout=10)
-            except Exception:
-                pass
+        _stop_all_backends(model)
         return {"success": True, "message": f"Model {model_id} stopped"}
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -1623,6 +1904,12 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
         </div>
     </div>
 
+    <!-- 多主机状态 -->
+    <div class="card full-width" id="hosts-card" style="display:none;">
+        <div class="card-title">🖧 多主机状态</div>
+        <div id="host-grid" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:12px;"></div>
+    </div>
+
     <!-- Top 进程 -->
     <div class="card full-width">
         <div class="card-title">📊 进程 TOP 10</div>
@@ -1660,7 +1947,7 @@ function updateSystemData(data, info) {
     b.className = 'badge badge-' + (st==='ok'?'ok':st==='error'?'err':'wait');
     b.innerHTML = '<span class="badge-dot"></span> ' + (st==='ok'?'在线':st==='error'?'错误':'连接中');
 
-    document.getElementById('host-info').textContent = 'NVIDIA DGX Spark · ' + (data.hostname||'—');
+    document.getElementById('host-info').textContent = (data.host_name ? data.host_name + ' · ' : '') + (data.hostname||'—');
 
     // SSH 连接状态显示
     const sshInfo = info.ssh || {};
@@ -1741,6 +2028,34 @@ function updateSystemData(data, info) {
         `).join('');
     } else {
         nl.innerHTML='<div class="native-empty">无原生推理进程</div>';
+    }
+
+    // 多主机状态网格
+    const hostsMap = info.hosts || {};
+    const hostIds = Object.keys(hostsMap);
+    if(hostIds.length > 1){
+        document.getElementById('hosts-card').style.display = '';
+        document.getElementById('host-grid').innerHTML = hostIds.map(hid => {
+            const h = hostsMap[hid] || {};
+            if(h.status === 'error'){
+                return `<div style="background:rgba(120,40,40,0.25); border:1px solid rgba(200,80,80,0.4); border-radius:10px; padding:12px;">
+                    <div style="font-weight:600;">⚠️ ${h.host_name||hid}</div>
+                    <div style="color:var(--text-faint); font-size:12px; margin-top:4px;">连接失败</div></div>`;
+            }
+            const g = h.gpu||{}, m = h.mem||{};
+            const gpuLabel = h.gpu_vendor==='none' ? '无独显' : (g.name||'N/A');
+            const memPct = m.percent != null ? m.percent : 0;
+            const memInfo = m.total ? `${(m.used/1024).toFixed(0)} / ${(m.total/1024).toFixed(0)} GB` : '—';
+            return `<div style="background:rgba(60,60,90,0.2); border:1px solid rgba(80,80,120,0.3); border-radius:10px; padding:12px;">
+                <div style="font-weight:600; display:flex; justify-content:space-between;">
+                    <span>${h.is_primary?'⭐':''}${h.host_name||hid}</span>
+                    <span style="color:var(--text-faint); font-size:11px;">${hid}</span></div>
+                <div style="font-size:12px; margin-top:6px;">🎮 ${gpuLabel}</div>
+                <div style="font-size:12px; margin-top:2px;">🌡️ ${intFmt(g.temp)}°C · 利用率 ${intFmt(g.util)}%</div>
+                <div style="font-size:12px; margin-top:2px;">💾 ${memInfo} (${fmt(memPct,1)}%)</div>
+                <div class="bar" style="margin-top:6px;"><div class="bar-fill ${barClass(memPct)}" style="width:${memPct}%"></div></div>
+            </div>`;
+        }).join('');
     }
 
     document.getElementById('refresh-time').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN') + ' · 采集 #' + (info.collect_count||0);
@@ -2109,10 +2424,15 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
             cl = int(self.headers.get("Content-Length", 0))
             if cl > 0:
                 body = self.rfile.read(cl).decode("utf-8")
-                return json.loads(body)
+                return _safe_json_loads(body, {})
         except Exception:
             pass
         return {}
+
+    def _json_response(self, data, ensure_ascii=False):
+        """统一 JSON 响应写入"""
+        self._set_headers()
+        self.wfile.write(json.dumps(data, ensure_ascii=ensure_ascii).encode("utf-8"))
 
     def do_GET(self):
         if self.path == "/" or self.path == "/index.html":
@@ -2128,6 +2448,7 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
                     "collect_count": cache["collect_count"],
                     "fail_count": cache["fail_count"],
                     "last_error": cache["last_error"],
+                    "hosts": {h["id"]: h for h in cache["hosts"].values()} if cache["hosts"] else {},
                     "ssh": {
                         "status": ssh_state["status"],
                         "consecutive_failures": ssh_state["consecutive_failures"],
@@ -2135,38 +2456,27 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
                         "last_error": ssh_state["last_error"],
                     },
                 }
-            self._set_headers()
-            self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            self._json_response(payload, ensure_ascii=False)
 
         elif self.path == "/api/models":
             with models_lock:
-                # 裁剪 stop_cmd（前端不需要）
-                slim = []
-                for m in models_state["models"]:
-                    sm = dict(m)
-                    if "backends" in sm:
-                        sm["backends"] = {bn: {"port": bc.get("port"), "container_name": bc.get("container_name", "")} for bn, bc in sm["backends"].items()}
-                    slim.append(sm)
                 payload = {
-                    "models": slim,
+                    "models": models_state.get("slim_models", []),
                     "active_model": models_state["active_model"],
                     "last_update": models_state["last_update"],
                     "memory": models_state.get("memory", {}),
                 }
-            self._set_headers()
-            self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            self._json_response(payload, ensure_ascii=False)
 
         elif self.path == "/api/litellm":
             with litellm_lock:
                 payload = dict(litellm_state)
-            self._set_headers()
-            self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            self._json_response(payload, ensure_ascii=False)
 
         elif self.path.startswith("/api/service/") and self.path.endswith("/log"):
             service = self.path.split("/")[3]
             result = get_service_log(service)
-            self._set_headers()
-            self.wfile.write(json.dumps(result).encode("utf-8"))
+            self._json_response(result, ensure_ascii=False)
 
         else:
             self.send_response(404)
@@ -2179,20 +2489,17 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/api/models/") and self.path.endswith("/start"):
             model_id = self.path.split("/")[3]
             result = start_model(model_id, backend=backend)
-            self._set_headers()
-            self.wfile.write(json.dumps(result).encode("utf-8"))
+            self._json_response(result, ensure_ascii=False)
 
         elif self.path.startswith("/api/models/") and self.path.endswith("/stop"):
             model_id = self.path.split("/")[3]
             result = stop_model(model_id)
-            self._set_headers()
-            self.wfile.write(json.dumps(result).encode("utf-8"))
+            self._json_response(result, ensure_ascii=False)
 
         elif self.path.startswith("/api/models/") and self.path.endswith("/switch"):
             model_id = self.path.split("/")[3]
             result = switch_model(model_id, backend=backend)
-            self._set_headers()
-            self.wfile.write(json.dumps(result).encode("utf-8"))
+            self._json_response(result, ensure_ascii=False)
 
         elif self.path.startswith("/api/service/") and self.path.endswith("/restart"):
             service = self.path.split("/")[3]
@@ -2202,15 +2509,13 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
                 result = restart_vllm()
             else:
                 result = {"success": False, "error": f"Unknown service: {service}"}
-            self._set_headers()
-            self.wfile.write(json.dumps(result).encode("utf-8"))
+            self._json_response(result, ensure_ascii=False)
 
         elif self.path == "/api/test":
             prompt = body.get("prompt", "reply PONG") if isinstance(body, dict) else "reply PONG"
             model = body.get("model") if isinstance(body, dict) else None
             result = test_inference(prompt, model=model)
-            self._set_headers()
-            self.wfile.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            self._json_response(result, ensure_ascii=False)
 
         else:
             self.send_response(404)
@@ -2229,11 +2534,13 @@ def main():
     print("  Spark 服务器监控 v2.1 (Bug修复 + 安全增强)", flush=True)
     print("=" * 60, flush=True)
     print(f"  采集间隔: {COLLECT_INTERVAL}s | HTTP: {HTTP_PORT}", flush=True)
-    print(f"  目标: {SSH_HOST}:{SSH_PORT}", flush=True)
+    print(f"  主机: {', '.join(h['id'] + ('*' if h.get('primary') else '') for h in HOSTS if h.get('enabled'))}", flush=True)
+    print(f"  主主机目标: {SSH_HOST}:{SSH_PORT}", flush=True)
     print("=" * 60, flush=True)
 
     with models_lock:
         models_state["models"] = load_models_config()
+        models_state["slim_models"] = _build_slim_models(models_state["models"])
     print(f"  ✅ 已加载 {len(models_state['models'])} 个模型配置", flush=True)
 
     # Start threads

@@ -5,6 +5,7 @@
 - 供 monitor.py / engine_switcher.py / install 脚本复用
 """
 
+import json
 import os
 import threading
 import time
@@ -177,3 +178,156 @@ def ssh_exec(cmd, timeout=10):
         if any(k in err_str for k in ("broken pipe", "connection reset", "eof", "timeout", "channel")):
             _reset_ssh(f"命令执行失败: {e}")
         raise
+
+
+# ============ 多主机支持 ============
+# 主机定义在 config/hosts.json；主主机（primary）继续使用上方 SPARK_SSH_* 凭据，
+# 其余主机从 .env 的 <credential_env>_HOST/_PORT/_USER/_PASS 读取凭据。
+HOSTS_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "hosts.json")
+
+
+def load_hosts_config() -> list:
+    """读取主机配置列表（含未启用的），无配置文件时返回空列表"""
+    if not os.path.exists(HOSTS_CONFIG_PATH):
+        return []
+    try:
+        with open(HOSTS_CONFIG_PATH, "r") as f:
+            return json.load(f).get("hosts", [])
+    except (json.JSONDecodeError, IOError) as e:
+        print(f"[HOSTS] hosts.json 解析失败: {e}", flush=True)
+        return []
+
+
+def _resolve_host_credentials(cfg: dict) -> dict:
+    """按 credential_env 前缀解析一台非主主机的 SSH 凭据"""
+    prefix = cfg.get("credential_env", "")
+    port = os.environ.get(f"{prefix}_PORT", "22")
+    return {
+        "host": os.environ.get(f"{prefix}_HOST", ""),
+        "port": int(port) if str(port).isdigit() else 22,
+        "user": os.environ.get(f"{prefix}_USER", ""),
+        "pass": os.environ.get(f"{prefix}_PASS", ""),
+    }
+
+
+# 每台非主主机的连接状态（懒加载连接）
+_extra_hosts = {}  # id -> {"cfg": dict, "client": SSHClient|None, "lock": Lock}
+_extra_hosts_lock = threading.Lock()
+
+
+def _get_extra_host_entry(host_id: str):
+    cfg = next((h for h in load_hosts_config() if h.get("id") == host_id), None)
+    if not cfg:
+        raise KeyError(f"未知主机: {host_id}")
+    with _extra_hosts_lock:
+        entry = _extra_hosts.get(host_id)
+        if entry is None:
+            entry = {"cfg": cfg, "client": None, "lock": threading.Lock()}
+            _extra_hosts[host_id] = entry
+    return entry
+
+
+def get_host_client(host_id: str):
+    """获取非主主机的 SSH 连接（带重试；复用已有活跃连接）"""
+    entry = _get_extra_host_entry(host_id)
+    with entry["lock"]:
+        if entry["client"] is not None:
+            try:
+                transport = entry["client"].get_transport()
+                if transport is not None and transport.is_active():
+                    return entry["client"]
+            except Exception:
+                pass
+            try:
+                entry["client"].close()
+            except Exception:
+                pass
+            entry["client"] = None
+
+        cred = _resolve_host_credentials(entry["cfg"])
+        if not cred["host"] or not cred["user"]:
+            raise ConnectionError(f"主机 {host_id} 凭据未配置（.env 缺少 {entry['cfg'].get('credential_env','')}_*）")
+
+        last_err = None
+        for attempt in range(SSH_MAX_RETRIES):
+            try:
+                client = paramiko.SSHClient()
+                client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                client.connect(
+                    hostname=cred["host"], port=cred["port"],
+                    username=cred["user"], password=cred["pass"],
+                    timeout=15, banner_timeout=30, auth_timeout=30,
+                    allow_agent=False, look_for_keys=False,
+                )
+                transport = client.get_transport()
+                if transport:
+                    transport.set_keepalive(30)
+                entry["client"] = client
+                print(f"[SSH] 连接成功 {host_id} ({cred['host']}:{cred['port']})", flush=True)
+                return client
+            except Exception as e:
+                last_err = e
+                if attempt < SSH_MAX_RETRIES - 1:
+                    wait = SSH_BACKOFF_BASE ** (attempt + 1)
+                    print(f"[SSH] {host_id} 连接失败(尝试 {attempt+1}/{SSH_MAX_RETRIES})，{wait}s后重试: {e}", flush=True)
+                    time.sleep(wait)
+        raise ConnectionError(f"SSH 连接失败 {host_id} ({SSH_MAX_RETRIES}次重试): {last_err}")
+
+
+def reset_host_client(host_id: str, reason: str = ""):
+    """重置一台非主主机的连接"""
+    with _extra_hosts_lock:
+        entry = _extra_hosts.get(host_id)
+    if entry:
+        with entry["lock"]:
+            if entry["client"]:
+                try:
+                    entry["client"].close()
+                except Exception:
+                    pass
+                entry["client"] = None
+    if reason:
+        print(f"[SSH] {host_id} 连接重置: {reason}", flush=True)
+
+
+def host_exec(cmd, host_id: str, timeout=10):
+    """在指定非主主机上执行命令（主主机请继续使用 ssh_exec）"""
+    client = get_host_client(host_id)
+    try:
+        stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+        return stdout.read().decode("utf-8", errors="replace")
+    except Exception as e:
+        err_str = str(e).lower()
+        if any(k in err_str for k in ("broken pipe", "connection reset", "eof", "timeout", "channel")):
+            reset_host_client(host_id, f"命令执行失败: {e}")
+        raise
+
+
+def list_hosts() -> list:
+    """返回主机配置与状态概览（供 API / 前端使用）"""
+    hosts = []
+    for h in load_hosts_config():
+        item = {
+            "id": h.get("id"), "name": h.get("name"), "gpu": h.get("gpu", "none"),
+            "enabled": bool(h.get("enabled", False)),
+            "primary": bool(h.get("primary", False)),
+        }
+        if item["primary"]:
+            item["ssh"] = {"status": ssh_state["status"], "last_error": ssh_state["last_error"]}
+        hosts.append(item)
+    return hosts
+
+
+def primary_host_id() -> str:
+    """主主机 id（无 hosts.json 时回退 'spark'）"""
+    for h in load_hosts_config():
+        if h.get("primary"):
+            return h["id"]
+    return "spark"
+
+
+def exec_on(host_id: str, cmd: str, timeout=10):
+    """在指定主机上执行命令（按主机路由到对应 SSH 连接）"""
+    if not host_id or host_id == primary_host_id():
+        return ssh_exec(cmd, timeout=timeout)
+    return host_exec(cmd, host_id, timeout=timeout)
