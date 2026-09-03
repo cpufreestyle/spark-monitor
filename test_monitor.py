@@ -288,7 +288,7 @@ class TestGenerateModelConfig:
 
 
 # ============ 多主机支持（amd395 等） ============
-from monitor import build_collect_cmd, model_host, PRIMARY_HOST  # noqa: E402
+from monitor import build_collect_cmd, model_host, PRIMARY_HOST, _collect_host  # noqa: E402
 from ssh_utils import load_hosts_config, primary_host_id  # noqa: E402
 
 
@@ -358,3 +358,27 @@ class TestMultiHost:
         cfg = generate_model_config(sm, 8010)
         assert cfg["host"] == PRIMARY_HOST
         assert "vllm" in cfg["backends"] and "sglang" in cfg["backends"]
+
+
+class TestCollectHost:
+    """_collect_host 返回结构契约：必须含 id（/api/status 的 hosts 映射依赖）"""
+
+    HOST = {"id": "spark", "name": "测试主机", "gpu": "none"}
+
+    def test_collect_host_success_has_id(self, monkeypatch):
+        monkeypatch.setattr("monitor.exec_on", lambda *a, **kw: "===HOSTNAME===\nh1\n===END===\n")
+        result = _collect_host(self.HOST)
+        assert result["id"] == "spark"
+        assert result["host"] == "spark"
+        assert result["host_name"] == "测试主机"
+        assert result["is_primary"] is True
+
+    def test_collect_host_error_has_id(self, monkeypatch):
+        def boom(*a, **kw):
+            raise ConnectionError("SSH 连接失败")
+        monkeypatch.setattr("monitor.exec_on", boom)
+        monkeypatch.setattr("monitor._handle_ssh_error", lambda *a, **kw: None)
+        result = _collect_host(self.HOST)
+        assert result["id"] == "spark"
+        assert result["status"] == "error"
+        assert "SSH" in result["error"]

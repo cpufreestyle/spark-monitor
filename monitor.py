@@ -742,6 +742,7 @@ def _collect_host(h: dict) -> dict:
     try:
         raw = exec_on(hid, build_collect_cmd(h.get("gpu", "none")), timeout=10)
         parsed = parse_raw(raw)
+        parsed["id"] = hid
         parsed["host"] = hid
         parsed["host_name"] = h.get("name", hid)
         parsed["gpu_vendor"] = h.get("gpu", "none")
@@ -751,6 +752,7 @@ def _collect_host(h: dict) -> dict:
         print(f"[COLLECT] {hid} ERROR: {e}", flush=True)
         _handle_ssh_error(hid, "collect_loop 异常")
         return {
+            "id": hid,
             "host": hid, "host_name": h.get("name", hid),
             "status": "error", "error": str(e)[:200],
         }
@@ -2448,7 +2450,7 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
                     "collect_count": cache["collect_count"],
                     "fail_count": cache["fail_count"],
                     "last_error": cache["last_error"],
-                    "hosts": {h["id"]: h for h in cache["hosts"].values()} if cache["hosts"] else {},
+                    "hosts": dict(cache["hosts"]) if cache["hosts"] else {},
                     "ssh": {
                         "status": ssh_state["status"],
                         "consecutive_failures": ssh_state["consecutive_failures"],
