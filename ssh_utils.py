@@ -6,11 +6,18 @@
 """
 
 import json
+import logging
 import os
 import threading
 import time
 
 import paramiko
+
+# paramiko 内部 transport 线程在连接失败时会经 logging 向 stderr 刷完整
+# traceback（服务器宕机时可累积数十万行），这里静默之；诊断信息由本模块
+# 的 [SSH] print 提供
+logging.getLogger("paramiko").setLevel(logging.CRITICAL)
+logging.getLogger("paramiko").addHandler(logging.NullHandler())
 
 # ============ .env 加载 ============
 def _load_dotenv():
@@ -92,7 +99,8 @@ def get_ssh_client():
                 f"等待 {int(ssh_state['circuit_open_until'] - now)}s 后重试"
             )
         else:
-            # 熔断冷却结束，允许半开尝试
+            # 熔断冷却结束，允许半开尝试；计数从零重新累计，避免无限增长
+            ssh_state["consecutive_failures"] = 0
             ssh_state["status"] = "reconnecting"
 
     with ssh_lock:

@@ -3,6 +3,7 @@ monitor.py 核心路径最小验证覆盖
 覆盖：_parse_sections, _to_num, parse_raw, check_model_alert, check_memory_protection, generate_model_config
 """
 import json
+import logging
 import os
 import sys
 import time
@@ -288,6 +289,7 @@ class TestGenerateModelConfig:
 
 
 # ============ 多主机支持（amd395 等） ============
+import ssh_utils  # noqa: E402
 from monitor import build_collect_cmd, model_host, PRIMARY_HOST, _collect_host  # noqa: E402
 from ssh_utils import load_hosts_config, primary_host_id  # noqa: E402
 
@@ -382,3 +384,47 @@ class TestCollectHost:
         assert result["id"] == "spark"
         assert result["status"] == "error"
         assert "SSH" in result["error"]
+
+
+class TestCircuitBreaker:
+    """熔断器半开语义：冷却结束后计数应从零重新累计"""
+
+    def test_half_open_resets_counter(self, monkeypatch):
+        class FakeTime:
+            def time(self):
+                return time.time()
+
+            def sleep(self, s):
+                pass  # 跳过真实退避等待
+
+        monkeypatch.setattr(ssh_utils, "time", FakeTime())
+        monkeypatch.setattr(ssh_utils, "ssh_client", None)
+
+        calls = []
+
+        class FakeClient:
+            def set_missing_host_key_policy(self, policy):
+                pass
+
+            def connect(self, **kw):
+                calls.append(1)
+                raise OSError("unreachable")
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(ssh_utils.paramiko, "SSHClient", FakeClient)
+
+        # 模拟熔断计数已超阈值但冷却期已过 → 半开
+        ssh_utils.ssh_state["consecutive_failures"] = ssh_utils.SSH_CIRCUIT_THRESHOLD
+        ssh_utils.ssh_state["circuit_open_until"] = 0
+
+        with pytest.raises(ConnectionError):
+            ssh_utils.get_ssh_client()
+
+        # 计数应从 0 重新累计（一次调用失败 = 1），而非在旧值上累加
+        assert ssh_utils.ssh_state["consecutive_failures"] == 1
+
+    def test_paramiko_logging_silenced(self):
+        # 服务器宕机时 paramiko 内部 traceback 不得刷爆 stderr
+        assert logging.getLogger("paramiko").level == logging.CRITICAL
