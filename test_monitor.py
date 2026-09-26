@@ -427,4 +427,269 @@ class TestCircuitBreaker:
 
     def test_paramiko_logging_silenced(self):
         # 服务器宕机时 paramiko 内部 traceback 不得刷爆 stderr
-        assert logging.getLogger("paramiko").level == logging.CRITICAL
+       assert logging.getLogger("paramiko").level == logging.CRITICAL
+# ============ Phase 2 新增函数单元测试 ============
+# 覆盖交接文档 §2.3 列出的缺口：_safe_json_loads / load_models_config mtime 缓存 /
+# _build_slim_models / _detect_backend_status / _check_launch_safety /
+# _auto_add_discovered / _auto_remove_missing
+import model_config  # noqa: E402
+from monitor import (  # noqa: E402
+    _build_slim_models,
+    _detect_backend_status,
+    _check_launch_safety,
+    _auto_add_discovered,
+    _auto_remove_missing,
+)
+
+
+class TestSafeJsonLoads:
+    def test_invalid_json_returns_default(self):
+        assert model_config._safe_json_loads("not json", {"x": 1}) == {"x": 1}
+
+    def test_empty_string_returns_default(self):
+        assert model_config._safe_json_loads("", {}) == {}
+
+    def test_none_input_returns_default(self):
+        # None is falsy -> returns default
+        assert model_config._safe_json_loads(None, "def") == "def"
+
+    def test_valid_json_parsed(self):
+        assert model_config._safe_json_loads('{"a": 1}') == {"a": 1}
+
+    def test_default_none_falls_back_to_empty_dict(self):
+        # default omitted -> {} when falsy text
+        assert model_config._safe_json_loads("") == {}
+
+
+class TestModelsConfigMtimeCache:
+    """高优先级：mtime 缓存须在配置变更后重读，save 后须失效。"""
+
+    def _write(self, path, models):
+        path.write_text(json.dumps({"models": models}, ensure_ascii=False), encoding="utf-8")
+
+    def test_mtime_cache_hits_when_unchanged(self, tmp_path, monkeypatch):
+        cfg = tmp_path / "models.json"
+        self._write(cfg, [{"id": "a"}])
+        monkeypatch.setattr(model_config, "MODELS_CONFIG", str(cfg))
+        model_config.invalidate_models_cache()
+        first = model_config.load_models_config()
+        # 不改文件 -> 再次读取应命中缓存（同一对象）
+        second = model_config.load_models_config()
+        assert first is second
+        assert second == [{"id": "a"}]
+
+    def test_mtime_change_reloads(self, tmp_path, monkeypatch):
+        cfg = tmp_path / "models.json"
+        self._write(cfg, [{"id": "a"}])
+        monkeypatch.setattr(model_config, "MODELS_CONFIG", str(cfg))
+        model_config.invalidate_models_cache()
+        assert model_config.load_models_config() == [{"id": "a"}]
+        # 改写文件内容（mtime 变）-> 必须重新读取
+        import time as _t
+        self._write(cfg, [{"id": "b"}])
+        # 部分文件系统 mtime 精度为秒；强制推进 mtime 以稳定跨平台
+        os.utime(str(cfg), (_t.time() + 2, _t.time() + 2))
+        got = model_config.load_models_config()
+        assert got == [{"id": "b"}]
+
+    def test_save_invalidates_cache(self, tmp_path, monkeypatch):
+        cfg = tmp_path / "models.json"
+        self._write(cfg, [{"id": "a"}])
+        monkeypatch.setattr(model_config, "MODELS_CONFIG", str(cfg))
+        model_config.invalidate_models_cache()
+        assert model_config.load_models_config() == [{"id": "a"}]
+        # save 后缓存应失效，下次读取返回新内容
+        model_config.save_models_config([{"id": "b"}], models_base_dir="/x")
+        assert model_config.load_models_config() == [{"id": "b"}]
+
+    def test_missing_file_returns_empty(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(model_config, "MODELS_CONFIG", str(tmp_path / "nope.json"))
+        model_config.invalidate_models_cache()
+        assert model_config.load_models_config() == []
+
+    def test_corrupt_file_falls_back_to_bak(self, tmp_path, monkeypatch):
+        cfg = tmp_path / "models.json"
+        bak = tmp_path / "models.json.bak"
+        bak.write_text(json.dumps({"models": [{"id": "recovered"}]}), encoding="utf-8")
+        cfg.write_text("{NOT VALID JSON", encoding="utf-8")  # 损坏
+        monkeypatch.setattr(model_config, "MODELS_CONFIG", str(cfg))
+        model_config.invalidate_models_cache()
+        assert model_config.load_models_config() == [{"id": "recovered"}]
+
+
+class TestBuildSlimModels:
+    def test_strips_stop_cmd_and_slims_backends(self):
+        models = [{
+            "id": "m1", "name": "M1", "stop_cmd": "secret-docker-rm",
+            "backends": {
+                "vllm": {"port": 8001, "container_name": "c1", "launch_cmd": "L", "stop_cmd": "S"},
+                "sglang": {"port": 8002, "container_name": "c2"},
+            },
+        }]
+        slim = _build_slim_models(models)
+        # 顶层 stop_cmd 不被裁剪（函数只精简 backends 内层），各 backend 的 stop_cmd/launch_cmd 被剔除
+        assert slim[0]["stop_cmd"] == "secret-docker-rm"
+        assert set(slim[0]["backends"]["vllm"].keys()) == {"port", "container_name"}
+        assert "stop_cmd" not in slim[0]["backends"]["vllm"]
+        assert "launch_cmd" not in slim[0]["backends"]["vllm"]
+        assert slim[0]["backends"]["vllm"] == {"port": 8001, "container_name": "c1"}
+        assert set(slim[0]["backends"]["sglang"].keys()) == {"port", "container_name"}
+        assert slim[0]["backends"]["sglang"] == {"port": 8002, "container_name": "c2"}
+
+    def test_does_not_mutate_input(self):
+        models = [{
+            "id": "m1", "backends": {"vllm": {"port": 9, "container_name": "c", "stop_cmd": "S"}},
+        }]
+        original = json.dumps(models, sort_keys=True)
+        _ = _build_slim_models(models)
+        assert json.dumps(models, sort_keys=True) == original  # 原 dict 未被改动
+
+    def test_model_without_backends_kept(self):
+        models = [{"id": "plain"}]
+        slim = _build_slim_models(models)
+        assert slim == [{"id": "plain"}]
+
+
+class TestDetectBackendStatus:
+    def _model(self, backends):
+        return {"id": "m", "backends": backends}
+
+    def test_container_backend_running(self):
+        m = self._model({"vllm": {"port": 8001, "container_name": "cv"}})
+        containers = [{"name": "cv"}]
+        apis = [{"port": "8001"}]
+        bstat, bload, status, active = _detect_backend_status(m, containers, apis, [])
+        assert bstat == {"vllm": True}
+        assert bload == {"vllm": False}
+        assert status == "running" and active == "vllm"
+
+    def test_container_loading(self):
+        # 容器在跑但 API 还没起 -> loading
+        m = self._model({"vllm": {"port": 8001, "container_name": "cv"}})
+        bstat, bload, status, active = _detect_backend_status(m, [{"name": "cv"}], [], [])
+        assert bstat == {"vllm": False} and bload == {"vllm": True}
+        assert status == "loading" and active == "vllm"
+
+    def test_stopped(self):
+        m = self._model({"vllm": {"port": 8001, "container_name": "cv"}})
+        bstat, bload, status, active = _detect_backend_status(m, [], [], [])
+        assert status == "stopped" and active is None
+
+    def test_llamacpp_proc_based(self):
+        # llamacpp/ds4 不依赖容器名，按进程端口 + API 判定
+        m = self._model({"llamacpp": {"port": 8088, "container_name": ""}})
+        procs = [{"port": "8088"}]
+        apis = [{"port": "8088"}]
+        bstat, bload, status, active = _detect_backend_status(m, [], apis, procs)
+        assert bstat == {"llamacpp": True} and status == "running"
+
+    def test_no_port_means_stopped(self):
+        m = self._model({"vllm": {"port": None, "container_name": "x"}})
+        bstat, bload, status, _ = _detect_backend_status(m, [{"name": "x"}], [], [])
+        assert bstat == {"vllm": False} and bload == {"vllm": False} and status == "stopped"
+
+
+class TestCheckLaunchSafety:
+    def _model(self, desc):
+        return {"id": "m", "description": desc}
+
+    def test_small_model_ok_on_enough_mem(self, monkeypatch):
+        monkeypatch.setattr("monitor.exec_on", lambda *a, **kw: "64 30")
+        ok, err = _check_launch_safety("spark", self._model("8G"), "nvidia")
+        assert ok is True and err == ""
+
+    def test_blocks_when_low_memory(self, monkeypatch):
+        monkeypatch.setattr("monitor.exec_on", lambda *a, **kw: "64 5")
+        ok, err = _check_launch_safety("spark", self._model("8G"), "nvidia")
+        assert ok is False and "10GB" in err
+
+    def test_large_model_protection(self, monkeypatch):
+        # 70G 模型需 70+15=85GB，仅给 80 -> 拦截
+        monkeypatch.setattr("monitor.exec_on", lambda *a, **kw: "128 80")
+        ok, err = _check_launch_safety("spark", self._model("70G"), "nvidia")
+        assert ok is False and "大模型保护" in err and "85GB" in err
+
+    def test_gpu_vram_over_90pct_blocks(self, monkeypatch):
+        def fake(host, cmd, timeout=5):
+            if "free -g" in cmd:
+                return "128 100"
+            return "46000,50000"  # nvidia-smi csv,noheader,nounits -> used,total MiB (92%)
+        monkeypatch.setattr("monitor.exec_on", fake)
+        ok, err = _check_launch_safety("spark", self._model("8G"), "nvidia")
+        assert ok is False and "GPU显存" in err
+
+    def test_gpu_na_or_zero_total_does_not_block(self, monkeypatch):
+        def fake(host, cmd, timeout=5):
+            if "free -g" in cmd:
+                return "128 100"
+            return "[N/A]"
+        monkeypatch.setattr("monitor.exec_on", fake)
+        ok, _ = _check_launch_safety("spark", self._model("8G"), "nvidia")
+        assert ok is True
+
+    def test_non_nvidia_skips_gpu_check(self, monkeypatch):
+        called = {"gpu": False}
+        def fake(host, cmd, timeout=5):
+            if "nvidia-smi" in cmd:
+                called["gpu"] = True
+            return "128 100"
+        monkeypatch.setattr("monitor.exec_on", fake)
+        ok, _ = _check_launch_safety("amd395", self._model("8G"), "amd")
+        assert ok is True and called["gpu"] is False
+
+
+class TestAutoRemoveMissing:
+    def test_removes_missing_in_managed_dir(self):
+        cfg = [
+            {"id": "a", "model_path": "/models/a"},            # 在管理目录且仍存在
+            {"id": "gone", "model_path": "/models/gone"},       # 在管理目录但已不存在
+            {"id": "ext", "model_path": "/data/external"},      # 管理目录外 -> 保留
+        ]
+        server_paths = {"/models/a", "/data/external"}
+        result, changed = _auto_remove_missing(cfg, server_paths, "/home/u/models")
+        ids = {m["id"] for m in result}
+        assert "gone" not in ids and ids == {"a", "ext"}
+        assert changed is True
+
+    def test_no_change_when_all_present(self):
+        cfg = [{"id": "a", "model_path": "/models/a"}]
+        result, changed = _auto_remove_missing(cfg, {"/models/a"}, "/home/u/models")
+        assert changed is False and result == cfg
+
+
+class TestAutoAddDiscovered:
+    def _sm(self, name="newm", path="newm"):
+        return {"name": name, "path": path, "full_path": f"/models/{path}",
+                "size": "20G", "model_type": "transformers"}
+
+    def test_adds_new_model(self):
+        existing = [{"id": "old", "model_path": "/models/old",
+                     "backends": {"vllm": {"port": 8010}}}]
+        config_paths = {"/models/old": existing[0]}
+        sm = self._sm()
+        result, paths, changed = _auto_add_discovered(list(existing), [sm], dict(config_paths), "spark")
+        ids = {m["id"] for m in result}
+        assert len(result) == 2 and "old" in ids
+        assert changed is True
+        # 新模型登记进 config_paths
+        assert "/models/newm" in paths
+
+    def test_skips_already_configured(self):
+        existing = [{"id": "newm", "model_path": "/models/newm",
+                     "backends": {"vllm": {"port": 8010}}}]
+        config_paths = {"/models/newm": existing[0]}
+        sm = self._sm()
+        result, _, changed = _auto_add_discovered(list(existing), [sm], dict(config_paths), "spark")
+        assert len(result) == 1 and changed is False
+
+    def test_updates_discovered_description(self):
+        # 已配置但描述含"自动发现" -> 容量/类型更新应触发 changed
+        existing = [{"id": "newm", "model_path": "/models/newm",
+                     "description": "自动发现 · old · 10G",
+                     "backends": {"vllm": {"port": 8010}}}]
+        config_paths = {"/models/newm": existing[0]}
+        sm = {"name": "newm", "path": "newm", "full_path": "/models/newm",
+              "size": "20G", "model_type": "transformers"}
+        result, _, changed = _auto_add_discovered(list(existing), [sm], dict(config_paths), "spark")
+        assert changed is True
+        assert "20G" in result[0]["description"]

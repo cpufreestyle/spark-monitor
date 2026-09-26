@@ -20,7 +20,9 @@ HTTP_PORT = int(os.environ.get("SPARK_ENGINE_HTTP_PORT", "8889"))  # 避免与 m
 PRIMARY_HOST = primary_host_id()  # 主主机继续使用 ssh_utils 的主连接
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-ENGINES_CONFIG = os.path.join(SCRIPT_DIR, "config", "models.json")
+# models.json 读取收敛到 model_config 模块（与 monitor 共享 mtime 缓存 + .bak 回退）
+import model_config
+ENGINES_CONFIG = model_config.MODELS_CONFIG
 
 # ============ 全局状态 ============
 engines_state = {
@@ -33,13 +35,11 @@ state_lock = threading.Lock()
 
 # ============ 引擎管理 ============
 def load_engines_config():
-    """读取 config/models.json，将每个模型的各后端展开为扁平引擎列表"""
-    if not os.path.exists(ENGINES_CONFIG):
-        return []
-    with open(ENGINES_CONFIG, "r") as f:
-        config = json.load(f)
+    """读取 config/models.json，将每个模型的各后端展开为扁平引擎列表。
+    底层读取经 model_config（mtime 缓存 + .bak 回退），与 monitor 共用，避免解析逻辑漂移。"""
+    models = model_config.load_models_config()
     engines = []
-    for model in config.get("models", []):
+    for model in models:
         for backend, cfg in (model.get("backends") or {}).items():
             engines.append({
                 "id": f"{model['id']}:{backend}",
