@@ -1,0 +1,96 @@
+#!/bin/bash
+# ============================================================
+# make_desktop_shortcut.sh — 生成/刷新桌面快捷方式 "Spark Monitor.app"
+# 双击行为: 探测 :8888 → 未起则 launchctl kickstart 拉起 com.user.spark-monitor
+#           (等待≤40s) → 打开 Web UI (Chrome 在跑则复用, 否则新开窗口) → 通知
+# 幂等: 已存在则旧包先归档到 /tmp/spark-monitor-archive/ 再覆盖
+# 用法:  bash scripts/make_desktop_shortcut.sh
+# ============================================================
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+APP_NAME="Spark Monitor"
+DESKTOP="$HOME/Desktop"
+ICNS="$DIR/assets/SparkMonitor.icns"
+LAUNCH_LABEL="com.user.spark-monitor"
+WEB_PORT="8888"
+WEB_URL="http://127.0.0.1:${WEB_PORT}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+BUILD="/tmp/spark-desktop-app-build-${STAMP}"
+ARCHIVE="/tmp/spark-monitor-archive/${STAMP}-desktop-app"
+
+[ -f "$ICNS" ] || { echo "缺少图标: $ICNS" >&2; exit 1; }
+mkdir -p "$BUILD" "$ARCHIVE"
+
+# 1) AppleScript 源码: 占位符下一步替换
+cat > "$BUILD/main.applescript" <<'APPLESCRIPT'
+on run
+	set repoDir to "__REPO_DIR__"
+	set q to quoted form of repoDir
+	set webURL to "__WEB_URL__"
+	set portNum to "__PORT__"
+	set launchLabel to "__LABEL__"
+	set serviceUp to false
+	try
+		do shell script "/usr/bin/nc -z 127.0.0.1 " & portNum
+		set serviceUp to true
+	end try
+	if serviceUp is false then
+		try
+			do shell script "/bin/launchctl kickstart -k gui/$(id -u)/" & launchLabel
+		end try
+		set w to 0
+		repeat while w < 40
+			try
+				do shell script "/usr/bin/nc -z 127.0.0.1 " & portNum
+				set serviceUp to true
+				exit repeat
+			end try
+			delay 1
+			set w to w + 1
+		end repeat
+	end if
+	set chromeAlive to false
+	try
+		if (do shell script "ps -eo args= | grep /Applications/Google | grep -cv user-data-dir") is not "0" then set chromeAlive to true
+	end try
+	if chromeAlive then
+		do shell script "open -a 'Google Chrome' " & quoted form of webURL
+	else
+		do shell script "open -na 'Google Chrome' " & quoted form of webURL
+	end if
+	display notification "Spark Monitor 面板已打开" with title "Spark Monitor" subtitle webURL
+end run
+APPLESCRIPT
+sed -i.bak -e "s|__REPO_DIR__|$DIR|g" -e "s|__WEB_URL__|$WEB_URL|g" -e "s|__PORT__|$WEB_PORT|g" -e "s|__LABEL__|$LAUNCH_LABEL|g" "$BUILD/main.applescript"
+
+# 2) 编译为 .app bundle
+osacompile -o "$BUILD/$APP_NAME.app" "$BUILD/main.applescript"
+
+# 3) 图标 + Info.plist (关闭启动屏, 指定 icon)
+cp "$ICNS" "$BUILD/$APP_NAME.app/Contents/Resources/SparkMonitor.icns"
+PLIST="$BUILD/$APP_NAME.app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile SparkMonitor.icns" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.user.spark-monitor.desktop" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.user.spark-monitor.desktop" "$PLIST"
+if /usr/libexec/PlistBuddy -c "Print :OSAAppletShowStartupScreen" "$PLIST" >/dev/null 2>&1; then
+  /usr/libexec/PlistBuddy -c "Set :OSAAppletShowStartupScreen bool false" "$PLIST"
+else
+  /usr/libexec/PlistBuddy -c "Add :OSAAppletShowStartupScreen bool false" "$PLIST"
+fi
+
+# 4) ad-hoc 签名 (无开发者证书, 本机运行足够; 改包后必须重签)
+codesign --force --sign - "$BUILD/$APP_NAME.app"
+
+# 5) 覆盖安装: 旧包先归档再落桌
+if [ -e "$DESKTOP/$APP_NAME.app" ]; then
+  mv "$DESKTOP/$APP_NAME.app" "$ARCHIVE/"
+  echo "旧快捷方式已归档 → $ARCHIVE/"
+fi
+mv "$BUILD/$APP_NAME.app" "$DESKTOP/$APP_NAME.app"
+
+# 6) 校验 + 归档构建残留
+codesign --verify --verbose "$DESKTOP/$APP_NAME.app" 2>&1 || true
+mv "$BUILD" "$ARCHIVE/"
+echo "✅ 桌面快捷方式已就绪: $DESKTOP/$APP_NAME.app"
+echo "   双击即开 $WEB_URL ; 服务未起时自动 launchctl kickstart $LAUNCH_LABEL 并等待≤40s"
+echo "   如需重新生成: bash \"$DIR/scripts/make_desktop_shortcut.sh\""
