@@ -693,3 +693,32 @@ class TestAutoAddDiscovered:
         result, _, changed = _auto_add_discovered(list(existing), [sm], dict(config_paths), "spark")
         assert changed is True
         assert "20G" in result[0]["description"]
+
+
+class TestParseSwitchBody:
+    """engine_switcher /api/engines/switch 的 POST body 解析：非法 JSON 不得抛异常。"""
+
+    def test_valid_body_returns_engine_id(self):
+        from engine_switcher import parse_switch_body
+        engine_id, err = parse_switch_body(b'{"engine_id": "m1:vllm"}')
+        assert err is None and engine_id == "m1:vllm"
+
+    def test_invalid_json_returns_error(self):
+        from engine_switcher import parse_switch_body
+        engine_id, err = parse_switch_body(b"NOT JSON{{{")
+        assert engine_id is None and err
+
+    def test_empty_body_returns_error(self):
+        from engine_switcher import parse_switch_body
+        engine_id, err = parse_switch_body(b"")
+        assert engine_id is None and err
+
+    def test_missing_engine_id_returns_error(self):
+        from engine_switcher import parse_switch_body
+        engine_id, err = parse_switch_body(b'{"foo": 1}')
+        assert engine_id is None and "engine_id" in err
+
+    def test_non_dict_json_returns_error(self):
+        from engine_switcher import parse_switch_body
+        engine_id, err = parse_switch_body(b'[1, 2]')
+        assert engine_id is None and err

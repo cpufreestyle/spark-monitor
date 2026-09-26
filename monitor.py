@@ -51,21 +51,17 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # ============ 模型配置（读写收敛到 model_config 模块）============
 import model_config  # noqa: E402 -- 共享 models.json 读写层（monitor 与 engine_switcher 共用）
 from model_config import (  # noqa: E402
-    MODELS_CONFIG,
     _safe_json_loads,
     load_models_config,
-    invalidate_models_cache,
 )
-# 保留 _models_cache 指向共享模块的缓存（save 后由 model_config.invalidate 失效）
-_models_cache = model_config._models_cache
 
 # 模型配置文件路径由 model_config 解析；SPARK_MODELS_CONFIG 越界时忽略（限项目目录内）
+SERVER_MODELS_DIR = os.environ.get("SPARK_MODELS_DIR", "/home/nvdspk01/models")
 
 
 def save_models_config(models: list):
     """将模型列表写回 config/models.json（原子写入防损坏）。"""
     model_config.save_models_config(models, models_base_dir=SERVER_MODELS_DIR)
-SERVER_MODELS_DIR = os.environ.get("SPARK_MODELS_DIR", "/home/nvdspk01/models")
 ALERT_WEBHOOK = os.environ.get("SPARK_ALERT_WEBHOOK", "")  # 健康告警 Webhook URL
 LLAMA_SERVER_PATH = "/home/nvdspk01/llama.cpp/build/bin/llama-server"  # llama.cpp 服务路径
 

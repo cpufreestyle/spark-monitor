@@ -55,6 +55,22 @@ def load_engines_config():
     return engines
 
 
+def parse_switch_body(raw: bytes) -> tuple:
+    """解析切换引擎请求的 POST body（纯函数，便于单测）。
+
+    返回 (engine_id, error)：成功时 error 为 None；body 非 JSON 或缺
+    engine_id 时返回错误信息，调用方应回 {"success": False, "error": ...}。
+    """
+    data = model_config._safe_json_loads(
+        raw.decode("utf-8") if isinstance(raw, bytes) else (raw or ""), None)
+    if not isinstance(data, dict):
+        return None, "请求体不是合法 JSON"
+    engine_id = data.get("engine_id")
+    if not engine_id:
+        return None, "缺少 engine_id"
+    return engine_id, None
+
+
 def update_engines_status():
     """后台线程：更新引擎状态"""
     while True:
@@ -421,11 +437,13 @@ class EngineHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
 
         elif self.path == "/api/engines/switch":
-            content_length = int(self.headers['Content-Length'])
-            post_data = self.rfile.read(content_length)
-            data = json.loads(post_data.decode("utf-8"))
-            engine_id = data.get("engine_id")
-            result = switch_engine(engine_id)
+            content_length = int(self.headers.get('Content-Length', 0) or 0)
+            post_data = self.rfile.read(content_length) if content_length > 0 else b""
+            engine_id, err = parse_switch_body(post_data)
+            if err:
+                result = {"success": False, "error": err}
+            else:
+                result = switch_engine(engine_id)
             self._set_headers()
             self.wfile.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
 
