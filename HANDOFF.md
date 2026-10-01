@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-10-01（更新）· HEAD：`ea28aaf` · 工作树：干净（v4 图标与交接文档已入库，迭代产物已归档，见 §8.2）
+> 交接日期：2026-10-01（更新）· 代码/图标基线：`ea28aaf`（图标 v4，其后为 HANDOFF 自身维护提交）· 工作树：干净（v4 图标与交接文档已入库，迭代产物已归档，见 §8.2）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -124,7 +124,7 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 
 ## 9. 收尾：已提交（`ea28aaf`）
 
-`assets/SparkMonitor.icns`、`assets/SparkMonitor.iconset/`、`HANDOFF.md` 已随 `ea28aaf`（2026-10-01）入库，工作树干净（仅剩未跟踪母图 `assets/icon_1024.png`）。提交在 Codex 会话内执行，未被 Mimosa 门禁拦截（该门禁只拦 ZCode 会话内的 Bash）。`refactoring-handoff_2026-09-24.md` 是否入库由接手人决定。
+`assets/SparkMonitor.icns`、`assets/SparkMonitor.iconset/`、`HANDOFF.md` 已随 `ea28aaf`（2026-10-01）入库（本文档自身在其后的维护提交中入库），工作树干净（仅剩未跟踪母图 `assets/icon_1024.png`）。提交在 Codex 会话内执行，未被 Mimosa 门禁拦截（该门禁只拦 ZCode 会话内的 Bash）。`refactoring-handoff_2026-09-24.md` 是否入库由接手人决定。
 
 ## 10. 回滚
 
