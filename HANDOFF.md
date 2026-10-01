@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-09-26 · HEAD：`fae94e2` · 本文档已 staged，随下次 commit 入库
+> 交接日期：2026-10-01（更新）· HEAD：`ea28aaf` · 工作树：干净（v4 图标与交接文档已入库，迭代产物已归档，见 §8.2）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -10,12 +10,24 @@
 | `d621f07` | 09-03 | **feat: 多主机监控支持 (v2.3)** — `config/hosts.json` 主机注册表（spark=primary/nvidia，amd395=amd）；`ssh_utils` 多主机层（`host_exec`/`get_host_client`，凭据按 `<credential_env>_*` 读 `.env`）；monitor 采集与模型操作按主机路由，AMD 用 `rocm-smi` JSON 解析；AMD 主机自动发现模型仅生成 llama.cpp 后端；各主机独立内存保护与端口分配；前端多主机状态卡片；engine_switcher 按主机路由。同一 commit 含存量安全整改（benchmark 端点改环境变量+scheme 校验、告警 webhook 强制 https、LiteLLM api_key 改环境变量、`SPARK_MODELS_CONFIG` 限项目目录、ccswitch 引擎白名单）并**删除过时脚本 `install_sglang.py`**、`.gitignore` 排除 `.mimosa/` 与 `CODELY.md`。测试 43/43 |
 | `f45a327` | 09-03 | fix: 修复 `/api/status` 因 hosts 条目缺少 `id` 键而崩溃 — v2.3 引入的 bug：采集结果本就以 host_id 为键，`/api/status` 却再用 `h["id"]` 重建字典（采集条目无 `id` 键 → KeyError）；修法为直接 `dict(cache["hosts"])`。含回归测试 |
 | `fae94e2` | 09-13 | fix: 静默 paramiko 内部日志 + 熔断计数半开重置 |
+| `70d4307` | 09-26 | **refactor: Phase 3 架构拆分** — HTML 外置 + model_config 收敛 + 测试补全（29 用例 / 7 新类）。详见下方 §7 |
+| `4513393` | 09-26 | **feat: 桌面快捷方式 Spark Monitor.app + 苹果风格图标** — 详见下方 §8 |
+| `97e6160` | 09-26 | fix: Phase3 遗留打磨 — SERVER_MODELS_DIR 顺序 / 死引用清理 / engine_switcher body 容错 + 单测补全 |
+| `ea28aaf` | 10-01 | **docs: 图标重绘 v4（大波形版）+ 交接文档更新** — `assets/SparkMonitor.icns` 及全套 iconset 替换为 Pillow 生成的 v4；v2/v3/v4 迭代产物归档至 `/tmp/spark-monitor-archive/icons-v2v4/`，不入库。详见 §8 |
 
-## 2. 平行交接：重构（另一会话，未跟踪文档）
+## 2. 测试状态
+
+`76/76` passed at HEAD（`97e6160`；`ea28aaf` 只改图标与文档、未触碰代码，测试结论仍有效）。运行：
+
+    cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
+
+## 3. 平行交接：重构（另一会话，未跟踪文档）
 
 `refactoring-handoff_2026-09-24.md`（工作树未跟踪，未纳入本提交）：三阶段重构计划 **Phase 1（代码质量）与 Phase 2（运行性能）已完成并已提交**（截至 `fae94e2`），**Phase 3（架构拆分）零进度**。接手代码优化者以该文档为起点，其内含核验命令（文档要求接手者先自行跑一遍核验，勿轻信文字）。
 
-## 3. 安全门禁：残余 10 项 findings 的风险接受登记
+> ⚠️ 2026-09-26 更新：Phase 3 已全部完成并提交（`70d4307` + `97e6160`）。原交接文档的 Phase 3 规划已落地。
+
+## 4. 安全门禁：残余 10 项 findings 的风险接受登记
 
 Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**（检测器对"变量构造的 URL/路径/SQL 参数"一律标红；硬编码端点同样报——违背本仓库「禁止硬编码服务器地址」策略，二者只能取其一）。经最大整改后残余如下（行号按 `d621f07` 时点；`f45a327` 仅改 ~2450 行附近，下列行号在 HEAD 仍有效）：
 
@@ -31,31 +43,89 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 
 **门禁机制结论**（本会话逐一排查核实）：门禁是 ZCode **PreToolUse 钩子（matcher: Bash）**，只拦 agent 会话内的命令，非 git 钩子；实现封装于插件加密资产包（`payload/dist/cli.mimosa`），无用户可读改的判定逻辑；`~/.mimosa/finding-ledger/` 为只追加审计台账（`finding_blocked`/`static_fix_verified` 事件），**无"已接受/豁免"状态可写，即 1.0.3 无基线/豁免配置面**；官方深度扫描封印不被门禁采信（其每次 commit 独立重扫）。消除 finding 的唯一途径是代码改到扫描器不再命中。
 
-## 4. 待办：启用 amd395（代码就绪，配置未启用）
+## 5. 待办：启用 amd395（代码就绪，配置未启用）
 
 1. `.env` 追加（模板见 `.env.example` 末尾）：`SPARK_AMD395_HOST/PORT/USER/PASS`
 2. `config/hosts.json`：amd395 条目 `enabled` 改 `true`，核对 `models_dir`（默认 `/home/amd395/models`）与 `llamacpp_path`（默认 `/home/amd395/llama.cpp/build/bin/llama-server`，需该机已装 llama.cpp）
 3. 重启服务 → 395 模型目录中的 GGUF 自动发现并注册为 llamacpp 后端模型，面板出现「🖧 多主机状态」双卡片
 
-## 5. 生产服务状态（本机 LaunchAgent）
+## 6. 生产服务状态（本机 LaunchAgent）
 
 - 进程 PID 6520，**2026-09-13 09:28:00 启动**，直接运行本仓库 `monitor.py`（Homebrew Python 3.14；路径含空格，plist 内已引号处理）
 - `d621f07`、`f45a327`（均 09-03）必然已加载；`fae94e2` 同日（09-13）提交，提交时刻与 09:28 孰先未核实——**建议 kickstart 重启一次确保与 HEAD 一致**：
-  ```bash
-  launchctl kickstart -k gui/501/com.user.spark-monitor
-  ```
+
+      launchctl kickstart -k gui/501/com.user.spark-monitor
+
 - 当前 `/tmp/spark-monitor*.log` 显示 SSH 连接重试（"No existing session"）——DGX 服务器疑似不可达（与 08-27 事件类似），面板离线时先查服务器本身，勿先怀疑代码
 
-## 6. 收尾：最后一步提交
+## 7. Phase 3 架构拆分（已完成 · 2026-09-26）
 
-工作树仅剩本文档 staged（其余全部已提交）。在**你的终端**执行：
+三阶段重构的最后一阶段，对应 `refactoring-handoff_2026-09-24.md` §2.3 的全部 3 个子阶段。
 
-```bash
-cd "/Users/a1-6/AI Shared/repo/spark-monitor" && git commit -m "docs: 项目交接文档 (HANDOFF)"
-```
+### 7.1 HTML 外置
+- `DASHBOARD_HTML`（924 行，占原文件 36%）从 `monitor.py:1482-2405` 抽出到 `templates/dashboard.html`
+- 模块级启动时读一次，文件缺失降级为最小错误页，不阻断服务启动
+- `monitor.py` 行数：2564 → **1593**（−37.9%）
 
-无需 `--no-verify`（门禁只作用于 ZCode 会话内）。`refactoring-handoff_2026-09-24.md` 是否入库由接手人决定。
+### 7.2 model_config.py 收敛
+- 新增 `model_config.py`（116 行），统一收敛：路径解析（`SPARK_MODELS_CONFIG` 带项目目录边界）、`_safe_json_loads`、`load_models_config`（mtime 缓存 + `.bak` 回退）、`save_models_config`（原子写 + 缓存失效）、`invalidate_models_cache`
+- `monitor.py` 与 `engine_switcher.py` 共同依赖——消除重复/漂移的解析逻辑
+- `engine_switcher.py` 此前直读 JSON、无缓存、无 `.bak` 回退，现在全部继承
 
-## 7. 回滚
+### 7.3 测试补全（+29 用例 / 7 新类）
+
+| 测试类 | 用例数 | 覆盖点 |
+|--------|--------|--------|
+| `TestSafeJsonLoads` | 5 | 安全 JSON 解析 |
+| `TestModelsConfigMtimeCache` | 5 | 缓存命中 / mtime 重载 / 保存失效 / 缺文件 / 损坏→.bak 回退 |
+| `TestBuildSlimModels` | 3 | 精简模型视图 |
+| `TestDetectBackendStatus` | 5 | running/loading/stopped 三态 / llamacpp 进程检测 / 无端口 |
+| `TestCheckLaunchSafety` | 6 | 显存阈值 / 大模型保护 / GPU >90% / N/A 跳过 / 非 NVIDIA 跳过 |
+| `TestAutoRemoveMissing` | 2 | 自动清理缺失模型 |
+| `TestAutoAddDiscovered` | 3 | 自动发现新增模型 |
+
+### 7.4 Phase 3 修复（`97e6160`）
+- `SERVER_MODELS_DIR` 环境变量顺序修正
+- 死引用清理
+- `engine_switcher.py` 请求体容错
+- 对应单测补全
+
+## 8. 桌面快捷方式与图标（`4513393` + 本次会话未提交）
+
+### 8.1 已提交部分
+- **桌面应用**：`~/Desktop/Spark Monitor.app`（AppleScript applet，ad-hoc 签名）
+- **双击行为**：探测 :8888 → 未起则 `launchctl kickstart com.user.spark-monitor`（≤40s）→ Chrome 打开面板 → 中文通知
+- **构建脚本**：`scripts/make_desktop_shortcut.sh`（幂等，旧版归档到 `/tmp/spark-monitor-archive/`）
+- **原始图标**：蓝紫渐变 + 白色 GPU 波形 + 绿色状态点（`assets/SparkMonitor.icns`）
+
+### 8.2 图标重绘 v4（已提交 `ea28aaf`，2026-10-01）
+**原因**：用户反馈初代图标"有点难看"→ 尝试用 imagegen 工具失败 → 改用 Pillow 代码生成 → 遇到 `putalpha` 覆盖整层 alpha 的 bug（全黑）→ 修复后迭代到 v4（波形加大版）。
+
+**入库状态**（`ea28aaf`，2026-10-01，经用户确认）：
+- 已入库：`assets/SparkMonitor.icns` + `assets/SparkMonitor.iconset/*`（v4 大波形芯片图标，替换 `4513393` 初代图标）
+- 未跟踪保留：`assets/icon_1024.png`（1024px 母图，与 icns 内 1024 位图同源，可作再生成起点）
+- 迭代产物（v2/v3/v4 的 icns / iconset / png、旧 `HANDOFF-2026-09-26.md`）已归档至 `/tmp/spark-monitor-archive/icons-v2v4/`，仓库只留最终版
+- 桌面应用已替换为 v4 并重签名：`~/Desktop/Spark Monitor.app/Contents/Resources/SparkMonitor.icns` 与仓库版 md5 一致（`c1bbc4bfd9853df46a77d54717f26c1c`）
+
+**设计说明**（v4）：
+- Squircle 圆角（Apple 风格 22.37%）
+- 深蓝→紫色垂直渐变 + 右下角暖粉光晕
+- 中央 GPU 芯片：玻璃感外框 + 深色内面板 + 四周金属引脚
+- 芯片内 7 柱波形监控图（绿→橙黄渐变，占面板高度 42%）
+- 右上角绿色发光状态指示灯
+- 顶部高光 + 底部内阴影（立体感）
+
+**生成方式**：Python Pillow 代码生成（非 AI 出图），可复现。若需再调整，直接改 Pillow 脚本参数即可。
+
+**已决事项**（2026-10-01）：
+1. ✅ v4 图标已提交入库（`ea28aaf`）
+2. ✅ 迭代产物已归档清理，`assets/` 只保留最终版（母图 `icon_1024.png` 留工作树未跟踪）
+3. 图标为用户确认的「大波形版」；再迭代仍以 Pillow 调参最可控（避坑：overlay 层不可直接 `putalpha(mask)`，须用 `Image.alpha_composite` 合成，否则圆角外纯黑）
+
+## 9. 收尾：已提交（`ea28aaf`）
+
+`assets/SparkMonitor.icns`、`assets/SparkMonitor.iconset/`、`HANDOFF.md` 已随 `ea28aaf`（2026-10-01）入库，工作树干净（仅剩未跟踪母图 `assets/icon_1024.png`）。提交在 Codex 会话内执行，未被 Mimosa 门禁拦截（该门禁只拦 ZCode 会话内的 Bash）。`refactoring-handoff_2026-09-24.md` 是否入库由接手人决定。
+
+## 10. 回滚
 
 各 commit 独立，可单独 `git revert`。整体撤销多主机：`git revert d621f07`（注意 `f45a327` 依赖其代码，需一并处理）。
