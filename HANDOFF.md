@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-10-01（更新）· 代码/图标基线：`ea28aaf`（图标 v4，其后为 HANDOFF 自身维护提交）· 工作树：干净（v4 图标与交接文档已入库，迭代产物已归档，见 §8.2）
+> 交接日期：2026-10-02（更新）· 代码基线：`a6bd978` + `c994eb8`（P1/P2 修复与卫生整改，见 §1 末行）· 工作树：干净（P1/P2 修复、回归测试 87/87、母图 `assets/icon_1024.png` 入库、`.video_agent/` 已忽略，均已提交）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -14,10 +14,11 @@
 | `4513393` | 09-26 | **feat: 桌面快捷方式 Spark Monitor.app + 苹果风格图标** — 详见下方 §8 |
 | `97e6160` | 09-26 | fix: Phase3 遗留打磨 — SERVER_MODELS_DIR 顺序 / 死引用清理 / engine_switcher body 容错 + 单测补全 |
 | `ea28aaf` | 10-01 | **docs: 图标重绘 v4（大波形版）+ 交接文档更新** — `assets/SparkMonitor.icns` 及全套 iconset 替换为 Pillow 生成的 v4；v2/v3/v4 迭代产物归档至 `/tmp/spark-monitor-archive/icons-v2v4/`，不入库。详见 §8 |
+| `c994eb8` | 10-02 | **fix: 修复 docker ps 四重花括号致切换不停容器 + 降级页字符串漏拼接（回归测试 87/87）** — **P1**：`_stop_other_models_on_host()` 的 `docker ps --format` 是普通字符串，四重花括号对 docker 为非法 Go 模板且 stderr 被丢弃 → `running_containers` 恒为空集 → Docker 后端启动/切换前永不停其他模型容器（v2.1 遗留，单测 mock `exec_on` 故全绿也测不出），改为单花括号 `{{.Names}}`；**P2**：模板缺失降级页四行字符串漏括号隐式拼接只留首行，提取为 `_build_dashboard_fallback()` 整页拼接。同 commit：`.gitignore` 排除 `.video_agent/`、母图 `assets/icon_1024.png` 入库。新增 6 回归用例，均经变异验证 |
 
 ## 2. 测试状态
 
-`76/76` passed at HEAD（`97e6160`；`ea28aaf` 只改图标与文档、未触碰代码，测试结论仍有效）。运行：
+`87/87` passed at HEAD（`c994eb8`：含 P1/P2 回归新增 6 用例；此前 `97e6160` 时点 76/76，后续提交累计至 81 基线）。运行：
 
     cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
 
@@ -90,6 +91,13 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 - `engine_switcher.py` 请求体容错
 - 对应单测补全
 
+### 7.5 P1/P2 修复回归测试（`c994eb8`）
+
+| 测试类 | 用例数 | 覆盖点 |
+|--------|--------|--------|
+| `TestStopOtherModelsOnHost` | 4 | docker ps 命令字符串钉死单花括号 / 停其他模型运行中容器 / 跨主机模型不误停 / 停目标自身其他后端 |
+| `TestDashboardFallback` | 2 | 降级页四段完整 / mock `open` 抛错走 except 分支并整页降级 |
+
 ## 8. 桌面快捷方式与图标（`4513393` + 本次会话未提交）
 
 ### 8.1 已提交部分
@@ -103,7 +111,7 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 
 **入库状态**（`ea28aaf`，2026-10-01，经用户确认）：
 - 已入库：`assets/SparkMonitor.icns` + `assets/SparkMonitor.iconset/*`（v4 大波形芯片图标，替换 `4513393` 初代图标）
-- 未跟踪保留：`assets/icon_1024.png`（1024px 母图，与 icns 内 1024 位图同源，可作再生成起点）
+- 已入库（`c994eb8`）：`assets/icon_1024.png`（1024px 母图，与 icns 内 1024 位图同源，可作再生成起点）
 - 迭代产物（v2/v3/v4 的 icns / iconset / png、旧 `HANDOFF-2026-09-26.md`）已归档至 `/tmp/spark-monitor-archive/icons-v2v4/`，仓库只留最终版
 - 桌面应用已替换为 v4 并重签名：`~/Desktop/Spark Monitor.app/Contents/Resources/SparkMonitor.icns` 与仓库版 md5 一致（`c1bbc4bfd9853df46a77d54717f26c1c`）
 
@@ -119,12 +127,12 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 
 **已决事项**（2026-10-01）：
 1. ✅ v4 图标已提交入库（`ea28aaf`）
-2. ✅ 迭代产物已归档清理，`assets/` 只保留最终版（母图 `icon_1024.png` 留工作树未跟踪）
+2. ✅ 迭代产物已归档清理，`assets/` 只保留最终版（母图 `icon_1024.png` 已于 `c994eb8` 入库）
 3. 图标为用户确认的「大波形版」；再迭代仍以 Pillow 调参最可控（避坑：overlay 层不可直接 `putalpha(mask)`，须用 `Image.alpha_composite` 合成，否则圆角外纯黑）
 
-## 9. 收尾：已提交（`ea28aaf`）
+## 9. 收尾：已提交（`ea28aaf` + `c994eb8`）
 
-`assets/SparkMonitor.icns`、`assets/SparkMonitor.iconset/`、`HANDOFF.md` 已随 `ea28aaf`（2026-10-01）入库（本文档自身在其后的维护提交中入库），工作树干净（仅剩未跟踪母图 `assets/icon_1024.png`）。提交在 Codex 会话内执行，未被 Mimosa 门禁拦截（该门禁只拦 ZCode 会话内的 Bash）。`refactoring-handoff_2026-09-24.md` 是否入库由接手人决定。
+`assets/SparkMonitor.icns`、`assets/SparkMonitor.iconset/`、`HANDOFF.md` 已随 `ea28aaf`（2026-10-01）入库（本文档自身在其后的维护提交中入库）。截至 `c994eb8`（2026-10-02）：P1/P2 修复与回归测试、母图 `assets/icon_1024.png` 已入库，`.video_agent/` 已入 `.gitignore`，工作树干净。提交在 Codex 会话内执行，未被 Mimosa 门禁拦截（该门禁只拦 ZCode 会话内的 Bash）。`refactoring-handoff_2026-09-24.md` 是否入库由接手人决定。
 
 ## 10. 回滚
 
