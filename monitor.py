@@ -1291,7 +1291,10 @@ def switch_model(model_id: str, backend: str = None) -> dict:
 
 def _stop_other_models_on_host(models, model_id, host_id, backends, target_backend):
     """停止同主机上其他模型及当前模型的其他后端，返回是否停止了任何进程"""
-    running_raw = exec_on(host_id, "docker ps --format '{{{{.Names}}}}' 2>/dev/null", timeout=5).strip()
+    # docker 的 --format 是 Go 模板，必须单花括号；本行是普通字符串（非 f-string/format），
+    # 写成四重花括号时 docker 解析报错、stderr 被丢弃，running_containers 恒为空集，
+    # 导致启动/切换前永远不停其他模型的 Docker 容器。
+    running_raw = exec_on(host_id, "docker ps --format '{{.Names}}' 2>/dev/null", timeout=5).strip()
     running_containers = set(running_raw.splitlines()) if running_raw else set()
 
     stopped_any = False
@@ -1418,14 +1421,23 @@ def stop_model(model_id: str) -> dict:
 # 仪表盘 HTML 抽到 templates/dashboard.html，进程启动时读一次（避免每请求读盘）。
 # 文件缺失时降级为最小错误页，绝不抛异常阻断服务启动。
 _DASHBOARD_PATH = os.path.join(SCRIPT_DIR, "templates", "dashboard.html")
+
+
+def _build_dashboard_fallback() -> str:
+    """模板缺失时的最小降级页；整页用单个括号表达式拼接，防止漏拼接连缀只留第一行"""
+    return (
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<title>Spark Monitor</title></head><body style='font-family:sans-serif;padding:2rem'>"
+        "<h2>Spark Monitor 面板模板缺失</h2>"
+        "<p>请确认 templates/dashboard.html 存在。</p></body></html>"
+    )
+
+
 try:
     with open(_DASHBOARD_PATH, "r", encoding="utf-8") as _f:
         DASHBOARD_HTML = _f.read()
 except Exception as _e:
-    DASHBOARD_HTML = "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-    "<title>Spark Monitor</title></head><body style='font-family:sans-serif;padding:2rem'>"
-    "<h2>Spark Monitor 面板模板缺失</h2>"
-    "<p>请确认 templates/dashboard.html 存在。</p></body></html>"
+    DASHBOARD_HTML = _build_dashboard_fallback()
     print(f"[WARN] 读取仪表盘模板失败: {_e}", flush=True)
 
 

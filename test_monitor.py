@@ -722,3 +722,134 @@ class TestParseSwitchBody:
         from engine_switcher import parse_switch_body
         engine_id, err = parse_switch_body(b'[1, 2]')
         assert engine_id is None and err
+
+
+# ============ _stop_other_models_on_host ============
+from monitor import _stop_other_models_on_host, _build_dashboard_fallback  # noqa: E402
+
+
+class TestStopOtherModelsOnHost:
+    """启动/切换前停其他模型：docker ps 的 Go 模板必须是单花括号。
+
+    回归 v2.1 遗留 bug：命令曾写成普通字符串 "{{{{.Names}}}}"，四重花括号对
+    docker 是非法 Go 模板，解析报错且 stderr 被 2>/dev/null 丢弃 →
+    running_containers 恒为空集 → Docker 后端的"停其他模型"永远跳过。
+    单测 mock exec_on 时表现为代码全绿但线上不停容器，故钉死命令字符串本身。
+    """
+
+    @staticmethod
+    def _models():
+        return [
+            {"id": "m1", "host": "spark", "backends": {
+                "vllm": {"container_name": "c-m1", "stop_cmd": "docker stop c-m1"}}},
+            {"id": "m2", "host": "spark", "backends": {
+                "vllm": {"container_name": "c-m2", "stop_cmd": "docker stop c-m2"}}},
+            # 无 container_name 的后端（llamacpp 等）走 stop_cmd 直接停，且只限本主机
+            {"id": "m3", "host": "amd395", "backends": {
+                "llamacpp": {"stop_cmd": "pkill -f m3"}}},
+        ]
+
+    def test_docker_ps_template_single_braces(self, monkeypatch):
+        cmds = []
+
+        def fake(host, cmd, timeout=5):
+            cmds.append(cmd)
+            return ""
+
+        monkeypatch.setattr("monitor.exec_on", fake)
+        _stop_other_models_on_host(self._models(), "m1", "spark", {}, "vllm")
+        ps_cmds = [c for c in cmds if "docker ps" in c]
+        assert ps_cmds, "应先 docker ps 拿运行中容器列表"
+        for c in ps_cmds:
+            assert "{{{{" not in c, f"四重花括号是非法 Go 模板，docker 必解析失败: {c}"
+            assert "{{.Names}}" in c, f"Go 模板应为单花括号 {{{{.Names}}}}: {c}"
+
+    def test_stops_running_container_of_other_model(self, monkeypatch):
+        stopped = []
+
+        def fake(host, cmd, timeout=5):
+            if "docker ps" in cmd:
+                return "c-m2\nunrelated-daemon"
+            if cmd.startswith("docker stop"):
+                stopped.append(cmd)
+            return ""
+
+        monkeypatch.setattr("monitor.exec_on", fake)
+        ok = _stop_other_models_on_host(self._models(), "m1", "spark", {}, "vllm")
+        assert stopped == ["docker stop c-m2"]
+        assert ok is True
+
+    def test_other_host_model_not_touched(self, monkeypatch):
+        stopped = []
+
+        def fake(host, cmd, timeout=5):
+            if "docker ps" in cmd:
+                return "c-m1"
+            stopped.append(cmd)
+            return ""
+
+        monkeypatch.setattr("monitor.exec_on", fake)
+        ok = _stop_other_models_on_host(self._models(), "m1", "spark", {}, "vllm")
+        # m2 未运行、m3 属另一主机、m1 是目标自身：除 docker ps 外不应有任何停止命令
+        assert stopped == []
+        assert ok is False
+
+    def test_stops_other_backend_of_target_model(self, monkeypatch):
+        stopped = []
+
+        def fake(host, cmd, timeout=5):
+            if "docker ps" in cmd:
+                return "c-m1-sglang"
+            if cmd.startswith("docker stop"):
+                stopped.append(cmd)
+            return ""
+
+        monkeypatch.setattr("monitor.exec_on", fake)
+        backends = {
+            "vllm": {"container_name": "c-m1-vllm", "stop_cmd": "docker stop c-m1-vllm"},
+            "sglang": {"container_name": "c-m1-sglang", "stop_cmd": "docker stop c-m1-sglang"},
+        }
+        ok = _stop_other_models_on_host(self._models(), "m1", "spark", backends, "vllm")
+        assert stopped == ["docker stop c-m1-sglang"]
+        assert ok is True
+
+
+class TestDashboardFallback:
+    """templates/dashboard.html 缺失时的降级页必须整页完整。
+
+    回归：except 分支四行字符串曾是四条独立语句（漏了括号隐式拼接），
+    DASHBOARD_HTML 只拿到第一行残缺 HTML，服务能起但面板是坏页。
+    """
+
+    def test_fallback_page_is_complete(self):
+        html = _build_dashboard_fallback()
+        assert html.startswith("<!DOCTYPE html>")
+        assert "<title>Spark Monitor</title>" in html
+        assert "面板模板缺失" in html
+        assert "templates/dashboard.html" in html
+        assert html.rstrip().endswith("</html>")
+        # 四段全部拼上：任一段缺失即说明又被写成了独立语句
+        assert html.count("<h2>") == 1 and html.count("<p>") == 1
+
+    def test_missing_template_uses_fallback(self, monkeypatch):
+        import builtins
+        import importlib
+        import monitor as monitor_mod
+
+        real_open = builtins.open
+
+        def fake_open(file, *a, **kw):
+            # 仅模拟模板读取失败，其余文件正常放行
+            if str(file).endswith("dashboard.html"):
+                raise FileNotFoundError("simulated missing template")
+            return real_open(file, *a, **kw)
+
+        monkeypatch.setattr(builtins, "open", fake_open)
+        mod = importlib.reload(monitor_mod)
+        try:
+            assert mod.DASHBOARD_HTML.startswith("<!DOCTYPE html>")
+            assert "面板模板缺失" in mod.DASHBOARD_HTML
+            assert mod.DASHBOARD_HTML.rstrip().endswith("</html>")
+        finally:
+            monkeypatch.undo()  # 先还原 open，再 reload 读回真实模板
+            importlib.reload(monitor_mod)
