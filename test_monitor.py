@@ -853,3 +853,224 @@ class TestDashboardFallback:
         finally:
             monkeypatch.undo()  # 先还原 open，再 reload 读回真实模板
             importlib.reload(monitor_mod)
+
+
+# ============ HTTP 层路由契约（harness） ============
+import io as _io
+import monitor as monitor_mod  # noqa: E402
+import engine_switcher as engine_mod  # noqa: E402
+
+
+def _mk_monitor_handler(path):
+    """构造免网络的 MonitorHandler 实例（跳过 __init__/socket），注入捕获桩"""
+    h = monitor_mod.MonitorHandler.__new__(monitor_mod.MonitorHandler)
+    h.path = path
+    h.headers = {}
+    h.captured = {"json": [], "404": 0}
+    h._json_response = lambda data, ensure_ascii=False: h.captured["json"].append(data)
+    h.send_response = lambda code, *a, **k: h.captured.__setitem__("404", code) if code != 200 else None
+    h.end_headers = lambda: None
+    return h
+
+
+def _mk_engine_handler(path):
+    """构造免网络的 EngineHandler 实例，注入捕获桩与 BytesIO 响应体"""
+    h = engine_mod.EngineHandler.__new__(engine_mod.EngineHandler)
+    h.path = path
+    h.headers = {"Content-Length": "0"}
+    h.wfile = _io.BytesIO()
+    h.sent_headers = []
+    h._set_headers = (lambda content_type="application/json", _h=h:
+                      _h.sent_headers.append(content_type))
+    return h
+
+
+class TestMonitorApiRouteContract:
+    """GET/POST 路由到处理函数的 wiring 钉死——改路由或改名字必须有意识同步"""
+
+    def test_get_status_returns_cache_payload(self):
+        h = _mk_monitor_handler("/api/status")
+        h.do_GET()
+        payload = h.captured["json"][0]
+        for key in ("data", "status", "last_collect_at", "hosts", "ssh"):
+            assert key in payload, f"/api/status 缺字段 {key}"
+
+    def test_get_models_returns_slim_list_and_active(self):
+        h = _mk_monitor_handler("/api/models")
+        h.do_GET()
+        payload = h.captured["json"][0]
+        assert set(payload) >= {"models", "active_model", "last_update", "memory"}
+
+    def test_get_litellm_returns_state_copy(self):
+        h = _mk_monitor_handler("/api/litellm")
+        h.do_GET()
+        assert isinstance(h.captured["json"][0], dict)
+
+    def test_get_unknown_path_404(self):
+        h = _mk_monitor_handler("/api/nope")
+        h.do_GET()
+        assert h.captured["404"] == 404
+
+    def test_get_service_log_route_passes_service_id(self, monkeypatch):
+        got = {}
+        monkeypatch.setattr(monitor_mod, "get_service_log", lambda svc: got.setdefault("svc", svc) or {"ok": True})
+        h = _mk_monitor_handler("/api/service/litellm/log")
+        h.do_GET()
+        assert got["svc"] == "litellm"
+
+    def _post(self, path, monkeypatch, handler_name):
+        calls = []
+        method = getattr(monitor_mod, handler_name, None)
+        if method is None:
+            return None
+        monkeypatch.setattr(monitor_mod, handler_name,
+                            lambda mid, **kw: calls.append((mid, kw)) or {"success": True})
+        h = _mk_monitor_handler(path)
+        h._read_body = lambda: {"backend": "vllm"}
+        h.do_POST()
+        return calls
+
+    def test_post_start_stop_switch_wiring(self, monkeypatch):
+        # start / switch 接收 backend；stop 不按 backend（面板语义为停整个模型）
+        calls_start = self._post("/api/models/m1/start", monkeypatch, "start_model")
+        calls_switch = self._post("/api/models/m1/switch", monkeypatch, "switch_model")
+        assert calls_start == [("m1", {"backend": "vllm"})]
+        assert calls_switch == [("m1", {"backend": "vllm"})]
+
+        calls_stop = []
+        monkeypatch.setattr(monitor_mod, "stop_model",
+                            lambda mid: calls_stop.append(mid) or {"success": True})
+        h = _mk_monitor_handler("/api/models/m1/stop")
+        h._read_body = lambda: {}
+        h.do_POST()
+        assert calls_stop == ["m1"]
+
+    def test_post_test_route_passes_prompt_and_model(self, monkeypatch):
+        calls = {}
+        monkeypatch.setattr(monitor_mod, "test_inference",
+                            lambda prompt, model=None: calls.update(prompt=prompt, model=model) or {"ok": 1})
+        h = _mk_monitor_handler("/api/test")
+        h._read_body = lambda: {"prompt": "hi", "model": "m1"}
+        h.do_POST()
+        assert calls == {"prompt": "hi", "model": "m1"}
+
+    def test_post_unknown_service_restart_reports_error(self):
+        h = _mk_monitor_handler("/api/service/whoami/restart")
+        h._read_body = lambda: {}
+        h.do_POST()
+        result = h.captured["json"][0]
+        assert result["success"] is False and "Unknown service" in result["error"]
+
+    def test_post_unknown_path_404(self):
+        h = _mk_monitor_handler("/api/nope")
+        h._read_body = lambda: {}
+        h.do_POST()
+        assert h.captured["404"] == 404
+
+
+class TestEngineApiRouteContract:
+    """engine_switcher GET/POST 路由 wiring"""
+
+    def test_get_engines_lists_state_and_active(self):
+        h = _mk_engine_handler("/api/engines")
+        with engine_mod.state_lock:
+            old = (engine_mod.engines_state["engines"], engine_mod.engines_state["active_engine"])
+            engine_mod.engines_state["engines"] = [{"id": "t:vllm"}]
+            engine_mod.engines_state["active_engine"] = "t:vllm"
+        try:
+            h.do_GET()
+        finally:
+            with engine_mod.state_lock:
+                engine_mod.engines_state["engines"], engine_mod.engines_state["active_engine"] = old
+        body = h.wfile.getvalue().decode("utf-8")
+        assert h.sent_headers, "/api/engines 应先 set headers"
+        assert "t:vllm" in body
+
+    def test_post_switch_routes_engine_id(self, monkeypatch):
+        got = {}
+        monkeypatch.setattr(engine_mod, "switch_engine",
+                            lambda eid: got.setdefault("id", eid) or {"success": True})
+        h = _mk_engine_handler("/api/engines/switch")
+        payload = '{"engine_id":"t:vllm"}'
+        h.headers = {"Content-Length": str(len(payload))}
+        h.rfile = _io.BytesIO(payload.encode("utf-8"))
+        h.do_POST()
+        body = h.wfile.getvalue().decode("utf-8")
+        assert got["id"] == "t:vllm"
+        assert "t:vllm" in body, "switch 应把 engine_id 回显在响应体"
+
+    def test_post_start_unknown_engine_reports_not_found(self):
+        h = _mk_engine_handler("/api/engines/nonexistent/start")
+        h.headers = {"Content-Length": "0"}
+        h.rfile = _io.BytesIO(b"")
+        h.do_POST()
+        result = __import__("json").loads(h.wfile.getvalue().decode("utf-8"))
+        assert result["success"] is False and "not found" in result.get("error", "")
+
+    def test_post_stop_unknown_engine_reports_not_found(self):
+        h = _mk_engine_handler("/api/engines/nonexistent/stop")
+        h.headers = {"Content-Length": "0"}
+        h.rfile = _io.BytesIO(b"")
+        h.do_POST()
+        result = __import__("json").loads(h.wfile.getvalue().decode("utf-8"))
+        assert result["success"] is False and "not found" in result.get("error", "")
+
+
+# ============ 配置不变量（spec harness） ============
+class TestConfigInvariants:
+    """config/*.json 的结构契约——面板与远端控制平面共用的单一事实来源"""
+
+    def _load(self, name):
+        import json as _json
+        import os as _os
+        with open(_os.path.join(_os.path.dirname(__file__), "config", name), encoding="utf-8") as f:
+            return _json.load(f)
+
+    def test_models_registry_shape(self):
+        models = self._load("models.json")["models"]
+        ids = [m["id"] for m in models]
+        assert len(ids) == len(set(ids)), "模型 id 必须唯一"
+        for m in models:
+            assert m.get("backends"), m["id"] + " 应至少有一个后端"
+            assert m.get("default_backend") in m["backends"], m["id"] + " default_backend 必须在 backends 中"
+            for bn, cfg in m["backends"].items():
+                assert isinstance(cfg.get("port"), int), f"{m['id']}/{bn} 缺 port"
+                for k in ("launch_cmd", "stop_cmd", "status_cmd"):
+                    assert isinstance(cfg.get(k), str) and cfg[k].strip(), f"{m['id']}/{bn} 缺 {k}"
+                assert cfg.get("launch_cmd", "").startswith("docker run") == (bn in ("vllm", "sglang")), \
+                    f"{m['id']}/{bn} launch_cmd 形态与后端类型不符"
+
+    def test_models_context_limit_present(self):
+        """MODEL_DEPLOYMENT_RULES 铁律：禁止默认上下文长度"""
+        models = self._load("models.json")["models"]
+        for m in models:
+            for bn, cfg in m["backends"].items():
+                cmd = cfg.get("launch_cmd", "")
+                assert any(flag in cmd for flag in ("--max-model-len", "--context-length", "--ctx-size", "--ctx ")), \
+                    f"{m['id']}/{bn} launch_cmd 必须显式设置上下文长度"
+
+    def test_models_ports_unique(self):
+        models = self._load("models.json")["models"]
+        ports = [cfg.get("port") for m in models for cfg in m["backends"].values()]
+        assert None not in ports
+        assert len(ports) == len(set(ports)), "后端端口不得冲突: " + repr(sorted(ports))
+
+    def test_docker_backends_have_container_name(self):
+        models = self._load("models.json")["models"]
+        for m in models:
+            for bn, cfg in m["backends"].items():
+                if bn in ("vllm", "sglang"):
+                    assert cfg.get("container_name"), f"{m['id']}/{bn} 容器后端必须显式命名"
+
+    def test_hosts_registry_shape(self):
+        data = self._load("hosts.json")
+        hosts = data["hosts"]
+        ids = [h.get("id") for h in hosts]
+        assert len(ids) == len(set(ids)), "host id 必须唯一"
+        primaries = [h for h in hosts if h.get("primary")]
+        assert len(primaries) == 1, "必须有且仅有一个 primary 主机"
+        for h in hosts:
+            assert h.get("gpu") in ("nvidia", "amd", "none"), h["id"] + " gpu 字段非法"
+            assert h.get("credential_env"), h["id"] + " 缺 credential_env"
+            assert isinstance(h.get("enabled", False), bool)
+
