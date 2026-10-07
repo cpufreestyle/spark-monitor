@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-10-02（更新）· 代码基线：`a6bd978` + `c994eb8`（P1/P2 修复与卫生整改，见 §1 末行）· 工作树：干净（P1/P2 修复、回归测试 87/87、母图 `assets/icon_1024.png` 入库、`.video_agent/` 已忽略，均已提交）
+> 交接日期：2026-10-07（更新）· 代码基线：`a6bd978` → `c994eb8`（P1/P2 修复/卫生）→ `6582203`（一次性文件清理）→ `af9c7c3`（HTTP 路由契约 harness 14 用例 + AGENTS.md 规格刷新）· 工作树：干净（至此全部已提交）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -15,10 +15,11 @@
 | `97e6160` | 09-26 | fix: Phase3 遗留打磨 — SERVER_MODELS_DIR 顺序 / 死引用清理 / engine_switcher body 容错 + 单测补全 |
 | `ea28aaf` | 10-01 | **docs: 图标重绘 v4（大波形版）+ 交接文档更新** — `assets/SparkMonitor.icns` 及全套 iconset 替换为 Pillow 生成的 v4；v2/v3/v4 迭代产物归档至 `/tmp/spark-monitor-archive/icons-v2v4/`，不入库。详见 §8 |
 | `c994eb8` | 10-02 | **fix: 修复 docker ps 四重花括号致切换不停容器 + 降级页字符串漏拼接（回归测试 87/87）** — **P1**：`_stop_other_models_on_host()` 的 `docker ps --format` 是普通字符串，四重花括号对 docker 为非法 Go 模板且 stderr 被丢弃 → `running_containers` 恒为空集 → Docker 后端启动/切换前永不停其他模型容器（v2.1 遗留，单测 mock `exec_on` 故全绿也测不出），改为单花括号 `{{.Names}}`；**P2**：模板缺失降级页四行字符串漏括号隐式拼接只留首行，提取为 `_build_dashboard_fallback()` 整页拼接。同 commit：`.gitignore` 排除 `.video_agent/`、母图 `assets/icon_1024.png` 入库。新增 6 回归用例，均经变异验证 |
+| (2026-10-07) | 10-07 | chore: 移除已完成使命的一次性文件 7 个（6582203，SGLang conda 三件套 / DSV4 下载轮询 pair / 7 月会话笔记 pair）；test+docs: HTTP 路由契约 harness + AGENTS.md 规格刷新（af9c7c3，后端清单补 ds4 / 前端外置 / 端口规划 / docker 花括号坑位，测试 105/105） |
 
 ## 2. 测试状态
 
-`87/87` passed at HEAD（`c994eb8`：含 P1/P2 回归新增 6 用例；此前 `97e6160` 时点 76/76，后续提交累计至 81 基线）。运行：
+`105/105` passed at HEAD（`af9c7c3`：87 基线（c994eb8 时点 87）+ HTTP 路由契约 harness + 配置不变量新增至 test_monitor.py）。运行：
 
     cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
 
@@ -91,7 +92,15 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 - `engine_switcher.py` 请求体容错
 - 对应单测补全
 
-### 7.5 P1/P2 修复回归测试（`c994eb8`）
+### 7.5 HTTP 路由契约 harness + 配置不变量（`af9c7c3`）
+
+| 测试类 | 用例数 | 覆盖点 |
+|--------|--------|--------|
+| `TestMonitorApiRouteContract` | 10 | monitor.py GET（/api/status、/api/models、/api/litellm、/api/service/*/log）与 POST（/api/models/*/start|stop|switch、/api/service/*/restart、/api/test）路由 wiring + 404 兜底 |
+| `TestEngineApiRouteContract` | 4 | engine_switcher GET /api/engines + POST /api/engines/switch 路由 dispatch + unknown engine start/stop 容错 |
+| `TestConfigInvariants` | 5 | models.json 结构 / 上下文长度铁律 / 端口唯一 / Docker 形态匹配 / hosts.json 形状（唯一 primary + credential_env 非空） |
+
+### 7.6 P1/P2 修复回归测试（历史记录 `c994eb8`）
 
 | 测试类 | 用例数 | 覆盖点 |
 |--------|--------|--------|
