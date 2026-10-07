@@ -22,9 +22,9 @@
 
     cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
 
-## 3. 平行交接：重构（另一会话，未跟踪文档）
+## 3. 平行交接：重构（历史记录，已入库）
 
-`refactoring-handoff_2026-09-24.md`（工作树未跟踪，未纳入本提交）：三阶段重构计划 **Phase 1（代码质量）与 Phase 2（运行性能）已完成并已提交**（截至 `fae94e2`），**Phase 3（架构拆分）零进度**。接手代码优化者以该文档为起点，其内含核验命令（文档要求接手者先自行跑一遍核验，勿轻信文字）。
+`refactoring-handoff_2026-09-24.md`（已随 `d70aacf` 入库，作为重构过程的历史记录保留）：三阶段重构计划 **Phase 1（代码质量）与 Phase 2（运行性能）已完成并已提交**（截至 `fae94e2`），**Phase 3（架构拆分）零进度**。接手代码优化者以该文档为起点，其内含核验命令（文档要求接手者先自行跑一遍核验，勿轻信文字）。
 
 > ⚠️ 2026-09-26 更新：Phase 3 已全部完成并提交（`70d4307` + `97e6160`）。原交接文档的 Phase 3 规划已落地。
 
@@ -132,7 +132,7 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 
 ## 9. 收尾：已提交（`ea28aaf` + `c994eb8`）
 
-`assets/SparkMonitor.icns`、`assets/SparkMonitor.iconset/`、`HANDOFF.md` 已随 `ea28aaf`（2026-10-01）入库（本文档自身在其后的维护提交中入库）。截至 `c994eb8`（2026-10-02）：P1/P2 修复与回归测试、母图 `assets/icon_1024.png` 已入库，`.video_agent/` 已入 `.gitignore`，工作树干净。提交在 Codex 会话内执行，未被 Mimosa 门禁拦截（该门禁只拦 ZCode 会话内的 Bash）。`refactoring-handoff_2026-09-24.md` 是否入库由接手人决定。
+`assets/SparkMonitor.icns`、`assets/SparkMonitor.iconset/`、`HANDOFF.md` 已随 `ea28aaf`（2026-10-01）入库（本文档自身在其后的维护提交中入库）。截至 `c994eb8`（2026-10-02）：P1/P2 修复与回归测试、母图 `assets/icon_1024.png` 已入库，`.video_agent/` 已入 `.gitignore`，工作树干净。提交在 Codex 会话内执行，未被 Mimosa 门禁拦截（该门禁只拦 ZCode 会话内的 Bash）。`refactoring-handoff_2026-09-24.md` 已随 `d70aacf` 入库保留。2026-10-02 清理：删除已完成使命的一次性文件 7 个（7 月会话笔记 ×2、SGLang conda 安装指南与脚本 ×2/×1、`poll_and_download_dsv4_0731` 下载轮询脚本 ×2，详见对应 commit），git 历史可找回。
 
 ## 10. 回滚
 
