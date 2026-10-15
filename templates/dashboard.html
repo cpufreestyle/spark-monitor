@@ -431,6 +431,12 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
         <div id="host-grid" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:12px;"></div>
     </div>
 
+    <!-- 指标趋势（复刻自 Grafana/Datadog 类监控的核心能力：历史时间序列） -->
+    <div class="card full-width">
+        <div class="card-title">📈 指标趋势 <span id="history-range" style="color:var(--text-faint); font-size:12px; font-weight:400;"></span></div>
+        <div id="history-body"><div style="color:var(--text-faint); padding:16px; text-align:center;">趋势数据积累中…</div></div>
+    </div>
+
     <!-- Top 进程 -->
     <div class="card full-width">
         <div class="card-title">📊 进程 TOP 10</div>
@@ -904,6 +910,68 @@ async function fetchLiteLLM() {
         updateLiteLLM(d);
     } catch(e) { console.error('LiteLLM fetch failed:', e); }
 }
+
+// 指标趋势：/api/history 每 5s 一拉。历史是增值信息，拉取失败静默，不打扰主面板
+async function fetchHistory(){
+    try{
+        const r = await fetch('/api/history');
+        if(!r.ok) return;
+        renderHistory(await r.json());
+    }catch(e){ /* 趋势拉取失败静默 */ }
+}
+
+function metricChart(pts, key, label, unit, fixedLo, fixedHi, lastVal){
+    const vals = pts.map(p=>p[key]).filter(v=>typeof v==='number');
+    if(vals.length < 2) return '<div style="min-width:150px; flex:1;"><div style="font-size:12px; color:var(--text-faint);">'+label+' · 数据不足</div></div>';
+    const W=100, H=32;
+    const lo = fixedLo != null ? fixedLo : Math.min(...vals);
+    const hi = fixedHi != null ? fixedHi : Math.max(...vals);
+    const span = (hi-lo) || 1;
+    const coords = [];
+    pts.forEach((p,i)=>{
+        if(typeof p[key] !== 'number') return;
+        const x=(i/(pts.length-1))*W;
+        const y=H-2-((p[key]-lo)/span)*(H-4);
+        coords.push(x.toFixed(1)+','+y.toFixed(1));
+    });
+    if(coords.length < 2) return '<div style="min-width:150px; flex:1;"><div style="font-size:12px; color:var(--text-faint);">'+label+' · 数据不足</div></div>';
+    const cur = typeof lastVal==='number' ? Math.round(lastVal) : '—';
+    return '<div style="min-width:150px; flex:1;">'+
+        '<div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:2px;">'+
+        '<span style="color:var(--text-faint);">'+label+'</span>'+
+        '<span>'+cur+unit+' <span style="color:var(--text-faint);">('+Math.round(Math.min(...vals))+'~'+Math.round(Math.max(...vals))+')</span></span></div>'+
+        '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" style="width:100%; height:32px; display:block;">'+
+        '<polyline points="'+coords.join(' ')+'" fill="none" stroke="var(--accent)" stroke-width="1.2" vector-effect="non-scaling-stroke"/></svg></div>';
+}
+
+function renderHistory(info){
+    const body = document.getElementById('history-body');
+    if(!body) return;
+    const hosts = info.hosts || {};
+    const ids = Object.keys(hosts);
+    const range = document.getElementById('history-range');
+    if(range) range.textContent = info.minutes ? ('最近 ' + info.minutes + ' 分钟') : '';
+    const blocks = ids.map(hid=>{
+        const h = hosts[hid] || {};
+        const pts = h.points || [];
+        if(pts.length < 2) return '';
+        const last = pts[pts.length-1];
+        return '<div style="margin-bottom:14px;">'+
+            '<div style="font-size:13px; font-weight:600; margin-bottom:6px;">'+(h.name||hid)+'</div>'+
+            '<div style="display:flex; gap:12px; flex-wrap:wrap;">'+
+            metricChart(pts,'gpu_util','GPU 利用率','%',0,100,last.gpu_util)+
+            metricChart(pts,'gpu_mem_pct','显存占用','%',0,100,last.gpu_mem_pct)+
+            metricChart(pts,'gpu_temp','温度','°C',null,null,last.gpu_temp)+
+            metricChart(pts,'mem_pct','内存','%',0,100,last.mem_pct)+
+            metricChart(pts,'load1','负载','',null,null,last.load1)+
+            '</div></div>';
+    }).filter(Boolean);
+    body.innerHTML = blocks.length ? blocks.join('') :
+        '<div style="color:var(--text-faint); padding:16px; text-align:center;">趋势数据积累中…</div>';
+}
+
+fetchHistory();
+setInterval(fetchHistory, 5000);
 
 function fetchData(){
     fetch('/api/status').then(r=>r.json()).then(info=>{

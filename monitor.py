@@ -18,6 +18,7 @@ import socketserver
 import shutil
 import base64
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
@@ -103,6 +104,112 @@ alert_state = {
     "last_model_name": "",
 }
 ALERT_COOLDOWN = 300  # 告警冷却 5 分钟
+
+
+# ============ 指标历史（趋势图数据源） ============
+# 复刻自 Grafana / Datadog 类监控产品最核心的能力：实时值之外保留时间序列。
+# 商业监控普遍把「历史保留」当收费档（Grafana Cloud 免费 14 天、Datadog 按指标按量），
+# 本地工具一次性给足：默认 60 分钟，采样间隔与采集间隔一致（3s）。
+HISTORY_MINUTES = int(os.environ.get("SPARK_HISTORY_MINUTES", "60"))
+HISTORY_MAX_POINTS = 240  # /api/history 返回的最大点数（桶均降采样，控制响应体）
+history = {}              # {host_id: deque[sample]} 每主机一条环形缓冲
+history_lock = threading.Lock()  # 独立于 cache_lock：读趋势不堵采集
+
+
+def _mem_to_mb(v):
+    """把 '54123MiB'(nvidia) / '12.3GB'(amd) / 'N/A' 统一解析成 MB；解析不了返回 None"""
+    if isinstance(v, (int, float)):
+        return float(v)
+    if not isinstance(v, str):
+        return None
+    m = re.match(r"^\s*([\d.]+)\s*([A-Za-z]*)\s*$", v)
+    if not m:
+        return None
+    num = float(m.group(1))
+    unit = (m.group(2) or "MB").upper()
+    if unit.startswith("G"):
+        return num * 1024
+    if unit.startswith("K"):
+        return num / 1024
+    return num  # MiB / MB / 无单位按 MB
+
+
+def _num_or_none(v):
+    """数字原样返回；数字字符串解析后返回；其余 None（单次采样缺失不断线）"""
+    if isinstance(v, (int, float)):
+        return v
+    if isinstance(v, str):
+        try:
+            return float(v)
+        except ValueError:
+            return None
+    return None
+
+
+def _history_sample(parsed: dict) -> dict:
+    """从一次采集结果提取趋势指标。无独显主机的 GPU 项给 None（图表不断线）"""
+    gpu = (parsed.get("gpu") or {}) if isinstance(parsed, dict) else {}
+    mem = (parsed.get("mem") or {}) if isinstance(parsed, dict) else {}
+    load = (parsed.get("load") or []) if isinstance(parsed, dict) else []
+    has_gpu = bool(gpu.get("name")) and gpu.get("name") != "N/A"
+    used_mb = _mem_to_mb(gpu.get("mem_used")) if has_gpu else None
+    total_mb = _mem_to_mb(gpu.get("mem_total")) if has_gpu else None
+    return {
+        "gpu_util": _num_or_none(gpu.get("util")) if has_gpu else None,
+        "gpu_mem_pct": round(used_mb / total_mb * 100, 1) if used_mb is not None and total_mb else None,
+        "gpu_temp": _num_or_none(gpu.get("temp")) if has_gpu else None,
+        "mem_pct": _num_or_none(mem.get("percent")),
+        "load1": _num_or_none(load[0]) if load else None,
+    }
+
+
+def _downsample(points: list, max_points: int = HISTORY_MAX_POINTS) -> list:
+    """桶均降采样：点数超限时按时间分桶取均值，响应体恒定可控"""
+    if len(points) <= max_points:
+        return list(points)
+    bucket = len(points) / max_points
+    out = []
+    for i in range(max_points):
+        lo = int(i * bucket)
+        hi = max(lo + 1, int((i + 1) * bucket))
+        chunk = points[lo:hi]
+        if not chunk:
+            continue
+        merged = {"t": chunk[-1].get("t")}
+        for k in ("gpu_util", "gpu_mem_pct", "gpu_temp", "mem_pct", "load1"):
+            vals = [p[k] for p in chunk if isinstance(p.get(k), (int, float))]
+            merged[k] = round(sum(vals) / len(vals), 2) if vals else None
+        out.append(merged)
+    return out
+
+
+def _record_history(hosts_data: dict):
+    """把一轮采集结果写入每主机环形缓冲（采集线程调用；t 统一取本轮时间）"""
+    sample_t = int(time.time())
+    with history_lock:
+        for hid, parsed in hosts_data.items():
+            buf = history.get(hid)
+            if buf is None:
+                buf = deque(maxlen=max(2, HISTORY_MINUTES * 60 // max(1, COLLECT_INTERVAL)))
+                history[hid] = buf
+            sample = _history_sample(parsed)
+            sample["t"] = sample_t
+            buf.append(sample)
+
+
+def _history_snapshot() -> dict:
+    """趋势快照（/api/history 用）。先取 cache 副本再取 history，避免锁序嵌套"""
+    with cache_lock:
+        host_names = {hid: (d or {}).get("host_name") or hid for hid, d in (cache.get("hosts") or {}).items()}
+    with history_lock:
+        return {
+            "interval": COLLECT_INTERVAL,
+            "minutes": HISTORY_MINUTES,
+            "hosts": {
+                hid: {"name": host_names.get(hid, hid), "points": _downsample(list(buf))}
+                for hid, buf in history.items()
+            },
+        }
 
 
 def _build_slim_models(models: list) -> list:
@@ -720,6 +827,8 @@ def collect_loop():
             cache["collect_count"] += 1
             cache["fail_count"] += len(hosts_data) - ok_count
             cache["last_error"] = ""
+
+        _record_history(hosts_data)
 
         time.sleep(COLLECT_INTERVAL)
 
@@ -1511,6 +1620,9 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
             with litellm_lock:
                 payload = dict(litellm_state)
             self._json_response(payload, ensure_ascii=False)
+
+        elif self.path == "/api/history":
+            self._json_response(_history_snapshot(), ensure_ascii=False)
 
         elif self.path.startswith("/api/service/") and self.path.endswith("/log"):
             service = self.path.split("/")[3]

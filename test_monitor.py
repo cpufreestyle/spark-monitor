@@ -1074,3 +1074,112 @@ class TestConfigInvariants:
             assert h.get("credential_env"), h["id"] + " 缺 credential_env"
             assert isinstance(h.get("enabled", False), bool)
 
+
+
+# ============ 指标历史（趋势） ============
+class TestMetricHistory:
+    """趋势历史：单位解析 / 采样提取 / 降采样 / 环形缓冲 / /api/history 端点。
+
+    复刻自 Grafana / Datadog 类监控产品最核心的能力（历史时间序列）——
+    商业监控普遍把「历史保留」当收费档，本地工具默认给 60 分钟。
+    """
+
+    def test_mem_to_mb_units(self):
+        assert monitor_mod._mem_to_mb("54123MiB") == 54123
+        assert monitor_mod._mem_to_mb("12.3GB") == pytest.approx(12.3 * 1024)
+        assert monitor_mod._mem_to_mb("512K") == pytest.approx(0.5)
+        assert monitor_mod._mem_to_mb("1024") == 1024
+        assert monitor_mod._mem_to_mb(2048) == 2048
+        assert monitor_mod._mem_to_mb("N/A") is None
+        assert monitor_mod._mem_to_mb("共享") is None
+        assert monitor_mod._mem_to_mb("") is None
+        assert monitor_mod._mem_to_mb(None) is None
+
+    def test_history_sample_nvidia(self):
+        parsed = {
+            "gpu": {"name": "NVIDIA GB10", "util": 42.0, "temp": 55.0,
+                     "mem_used": "60000MiB", "mem_total": "122072MiB"},
+            "mem": {"percent": 63.5},
+            "load": [1.5, 1.2, 1.0],
+        }
+        s = monitor_mod._history_sample(parsed)
+        assert s["gpu_util"] == 42.0
+        assert s["gpu_temp"] == 55.0
+        assert s["gpu_mem_pct"] == pytest.approx(60000 / 122072 * 100, abs=0.1)
+        assert s["mem_pct"] == 63.5
+        assert s["load1"] == 1.5
+
+    def test_history_sample_amd_gb_strings(self):
+        parsed = {"gpu": {"name": "AMD GPU", "util": 10, "temp": 40,
+                           "mem_used": "60.0GB", "mem_total": "120.0GB"},
+                  "mem": {}, "load": []}
+        s = monitor_mod._history_sample(parsed)
+        assert s["gpu_mem_pct"] == pytest.approx(50.0)
+        assert s["mem_pct"] is None
+        assert s["load1"] is None
+
+    def test_history_sample_no_gpu_all_none(self):
+        parsed = {"gpu": {"name": "N/A", "util": 0, "temp": 0,
+                           "mem_used": "N/A", "mem_total": "N/A"},
+                  "mem": {"percent": 10}, "load": [0.1]}
+        s = monitor_mod._history_sample(parsed)
+        assert s["gpu_util"] is None and s["gpu_mem_pct"] is None and s["gpu_temp"] is None
+        assert s["mem_pct"] == 10  # 系统内存照记
+
+    def test_history_sample_missing_keys(self):
+        s = monitor_mod._history_sample({})
+        assert all(s[k] is None for k in ("gpu_util", "gpu_mem_pct", "gpu_temp", "mem_pct", "load1"))
+        s2 = monitor_mod._history_sample(None)
+        assert s2["gpu_util"] is None
+
+    def test_downsample_passthrough_and_buckets(self):
+        pts = [{"t": i, "gpu_util": float(i)} for i in range(100)]
+        assert monitor_mod._downsample(pts, 240) == pts  # 不超限原样返回
+        small = monitor_mod._downsample(pts, 10)
+        assert len(small) == 10
+        assert [p["t"] for p in small] == sorted(p["t"] for p in small)  # 时间升序
+        assert small[0]["gpu_util"] == pytest.approx(4.5)  # 第一桶 0..9 的均值
+
+    def test_downsample_none_values_skipped(self):
+        pts = [{"t": i, "gpu_util": None if i % 2 else float(i)} for i in range(100)]
+        out = monitor_mod._downsample(pts, 10)
+        assert len(out) == 10
+        assert all(isinstance(p["gpu_util"], float) for p in out)
+
+    def test_record_history_ring_and_isolation(self, monkeypatch):
+        monkeypatch.setattr(monitor_mod, "HISTORY_MINUTES", 0)  # maxlen 退化到 2
+        monitor_mod.history.clear()
+        try:
+            gpu = {"name": "GPU", "util": 50, "temp": 60, "mem_used": "1GB", "mem_total": "2GB"}
+            monitor_mod._record_history({"spark": {"gpu": gpu, "mem": {"percent": 10}, "load": [1]}})
+            monitor_mod._record_history({"spark": {"gpu": {"name": "GPU", "util": 60}, "mem": {}, "load": []}})
+            monitor_mod._record_history({"spark": {"gpu": {"name": "GPU", "util": 70}, "mem": {}, "load": []}})
+            monitor_mod._record_history({"amd395": {"gpu": {"name": "N/A"}, "mem": {"percent": 20}, "load": []}})
+            spark_buf = monitor_mod.history["spark"]
+            assert spark_buf.maxlen == 2
+            assert [s["gpu_util"] for s in spark_buf] == [60, 70]  # 环形淘汰最早的
+            assert monitor_mod.history["amd395"][0]["gpu_util"] is None  # 无卡主机
+            assert monitor_mod.history["amd395"][0]["mem_pct"] == 20
+        finally:
+            monitor_mod.history.clear()
+
+    def test_history_endpoint_shape(self):
+        monitor_mod.history.clear()
+        try:
+            gpu = {"name": "GPU", "util": 50, "temp": 60,
+                   "mem_used": "60000MiB", "mem_total": "120000MiB"}
+            monitor_mod._record_history({"spark": {"gpu": gpu, "mem": {"percent": 50}, "load": [1.0]}})
+            h = _mk_monitor_handler("/api/history")
+            h.do_GET()
+            payload = h.captured["json"][0]
+            assert payload["interval"] == monitor_mod.COLLECT_INTERVAL
+            assert payload["minutes"] == monitor_mod.HISTORY_MINUTES
+            assert "spark" in payload["hosts"]
+            pts = payload["hosts"]["spark"]["points"]
+            assert len(pts) == 1
+            assert pts[0]["gpu_util"] == 50
+            assert pts[0]["gpu_mem_pct"] == 50.0
+            assert "name" in payload["hosts"]["spark"]
+        finally:
+            monitor_mod.history.clear()
+
