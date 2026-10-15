@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-10-07（更新）· 代码基线：`a6bd978` → `c994eb8`（P1/P2 修复/卫生）→ `6582203`（一次性文件清理）→ `af9c7c3`（HTTP 路由契约 harness 14 用例 + AGENTS.md 规格刷新）· 工作树：干净（至此全部已提交）
+> 交接日期：2026-10-15（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）· 工作树：干净（至此全部已提交）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -16,10 +16,11 @@
 | `ea28aaf` | 10-01 | **docs: 图标重绘 v4（大波形版）+ 交接文档更新** — `assets/SparkMonitor.icns` 及全套 iconset 替换为 Pillow 生成的 v4；v2/v3/v4 迭代产物归档至 `/tmp/spark-monitor-archive/icons-v2v4/`，不入库。详见 §8 |
 | `c994eb8` | 10-02 | **fix: 修复 docker ps 四重花括号致切换不停容器 + 降级页字符串漏拼接（回归测试 87/87）** — **P1**：`_stop_other_models_on_host()` 的 `docker ps --format` 是普通字符串，四重花括号对 docker 为非法 Go 模板且 stderr 被丢弃 → `running_containers` 恒为空集 → Docker 后端启动/切换前永不停其他模型容器（v2.1 遗留，单测 mock `exec_on` 故全绿也测不出），改为单花括号 `{{.Names}}`；**P2**：模板缺失降级页四行字符串漏括号隐式拼接只留首行，提取为 `_build_dashboard_fallback()` 整页拼接。同 commit：`.gitignore` 排除 `.video_agent/`、母图 `assets/icon_1024.png` 入库。新增 6 回归用例，均经变异验证 |
 | (2026-10-07) | 10-07 | chore: 移除已完成使命的一次性文件 7 个（6582203，SGLang conda 三件套 / DSV4 下载轮询 pair / 7 月会话笔记 pair）；test+docs: HTTP 路由契约 harness + AGENTS.md 规格刷新（af9c7c3，后端清单补 ds4 / 前端外置 / 端口规划 / docker 花括号坑位，测试 105/105） |
+| `080934d` | 10-15 | **feat: 指标历史与趋势图** — 复刻 Grafana/Datadog 类监控最核心的能力（此前只有 3s 实时轮询、零历史）：每主机环形缓冲（默认 60 分钟，`SPARK_HISTORY_MINUTES` 可调，独立锁不堵采集）；`GET /api/history` 桶均降采样 ≤240 点/主机；面板「指标趋势」卡片 5 条纯 SVG 折线（GPU 利用率/显存/温度/内存/负载），零前端依赖、5s 轮询失败静默。nvidia `54123MiB` 与 amd `12.3GB` 字符串统一解析，无独显主机 GPU 项记 None 不断线。测试 114/114；真机冒烟通过（远程不可达时 `hosts:{}` 属预期降级） |
 
 ## 2. 测试状态
 
-`105/105` passed at HEAD（`af9c7c3`：87 基线（c994eb8 时点 87）+ HTTP 路由契约 harness + 配置不变量新增至 test_monitor.py）。运行：
+`114/114` passed at HEAD（`080934d`：105 基线（af9c7c3 时点）+ TestMetricHistory 9 用例）。运行：
 
     cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
 
