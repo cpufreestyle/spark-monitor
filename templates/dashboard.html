@@ -19,14 +19,26 @@
     --text-dim: #888;
     --text-faint: #555;
     --radius: 14px;
+    /* Liquid Glass 设计令牌（移植自 livewiki-web：分层材质 + 顶部高光 + 弹簧动效） */
     --glass-blur: blur(12px);
+    --glass-blur-nav: saturate(180%) blur(20px);
+    --glass-blur-card: saturate(160%) blur(16px);
+    --glass-bg-nav: rgba(13, 15, 28, 0.86);
+    --glass-bg-card: rgba(22, 26, 44, 0.55);
+    --glass-border: rgba(255, 255, 255, 0.09);
+    --specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+    color-scheme: dark;
 }
 * { box-sizing: border-box; margin:0; padding:0; }
 body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
-    background: var(--bg);
-    background-image: radial-gradient(ellipse at top, rgba(118,185,0,0.04), transparent 50%),
-                      radial-gradient(ellipse at bottom, rgba(0,150,255,0.03), transparent 50%);
+    background: linear-gradient(135deg, #0a0d1a 0%, #0f1228 50%, #141028 100%);
+    /* 极光底层：给玻璃材质提供可折射的色块，blur+saturate 才有视觉签名 */
+    background-image: radial-gradient(58% 48% at 10% 4%, rgba(118,185,0,0.24), transparent 70%),
+                      radial-gradient(48% 42% at 92% 18%, rgba(122,92,255,0.22), transparent 70%),
+                      radial-gradient(52% 38% at 46% 104%, rgba(0,150,255,0.18), transparent 70%),
+                      radial-gradient(38% 32% at 18% 66%, rgba(255,116,64,0.11), transparent 70%);
     color: var(--text);
     padding: 16px;
     min-height: 100vh;
@@ -34,16 +46,26 @@ body {
 }
 .container { max-width: 1400px; margin: 0 auto; }
 
+/* Apple 动效偏好：减少动态效果时关闭过渡与动画 */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation: none !important;
+        transition: none !important;
+        scroll-behavior: auto !important;
+    }
+}
+
 /* Header */
 header {
     display: flex; justify-content: space-between; align-items: center;
     padding: 18px 28px;
-    background: var(--card-bg);
-    backdrop-filter: var(--glass-blur);
+    background: var(--glass-bg-nav);
+    -webkit-backdrop-filter: var(--glass-blur-nav);
+    backdrop-filter: var(--glass-blur-nav);
     border-radius: var(--radius);
     margin-bottom: 20px;
-    border: 1px solid var(--card-border);
-    box-shadow: 0 4px 24px rgba(0,0,0,0.3);
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--specular), 0 4px 24px rgba(0,0,0,0.3);
 }
 h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
 h1 .icon { color: var(--accent); }
@@ -84,15 +106,20 @@ h1 .icon { color: var(--accent); }
 
 /* Card */
 .card {
-    background: var(--card-bg);
-    backdrop-filter: var(--glass-blur);
-    border: 1px solid var(--card-border);
+    background: var(--glass-bg-card);
+    -webkit-backdrop-filter: var(--glass-blur-card);
+    backdrop-filter: var(--glass-blur-card);
+    border: 1px solid var(--glass-border);
     border-radius: var(--radius);
     padding: 18px 20px;
-    box-shadow: 0 2px 16px rgba(0,0,0,0.2);
-    transition: border-color 0.3s, box-shadow 0.3s;
+    box-shadow: var(--specular), 0 2px 16px rgba(0,0,0,0.2);
+    transition: transform 0.25s var(--ease-spring), box-shadow 0.25s var(--ease-spring), border-color 0.25s var(--ease-spring);
 }
-.card:hover { border-color: rgba(100,100,140,0.4); }
+.card:hover {
+    border-color: rgba(255, 255, 255, 0.16);
+    transform: translateY(-2px);
+    box-shadow: var(--specular), 0 8px 24px rgba(0, 0, 0, 0.28);
+}
 .card-title {
     font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px;
     color: var(--text-dim); margin-bottom: 12px;
