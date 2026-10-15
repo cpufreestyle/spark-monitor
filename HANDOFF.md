@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-10-15（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）· 工作树：干净（至此全部已提交）
+> 交接日期：2026-10-16（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）· 工作树：干净（至此全部已提交）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -18,9 +18,12 @@
 | (2026-10-07) | 10-07 | chore: 移除已完成使命的一次性文件 7 个（6582203，SGLang conda 三件套 / DSV4 下载轮询 pair / 7 月会话笔记 pair）；test+docs: HTTP 路由契约 harness + AGENTS.md 规格刷新（af9c7c3，后端清单补 ds4 / 前端外置 / 端口规划 / docker 花括号坑位，测试 105/105） |
 | `080934d` | 10-15 | **feat: 指标历史与趋势图** — 复刻 Grafana/Datadog 类监控最核心的能力（此前只有 3s 实时轮询、零历史）：每主机环形缓冲（默认 60 分钟，`SPARK_HISTORY_MINUTES` 可调，独立锁不堵采集）；`GET /api/history` 桶均降采样 ≤240 点/主机；面板「指标趋势」卡片 5 条纯 SVG 折线（GPU 利用率/显存/温度/内存/负载），零前端依赖、5s 轮询失败静默。nvidia `54123MiB` 与 amd `12.3GB` 字符串统一解析，无独显主机 GPU 项记 None 不断线。测试 114/114；真机冒烟通过（远程不可达时 `hosts:{}` 属预期降级） |
 
+| `df48bd2` | 10-16 | **feat: 模型用量/成本统计** — 复刻 LiteLLM/OpenRouter/new-api 类网关的分析能力：后台采集循环追加请求 LiteLLM `/global/activity` 与 `/spend/logs`；`_aggregate_usage()` 纯函数做双形状归一（spend/logs 逐条 + global/activity 聚合，按模型别名归并）；`GET /api/usage` 返回按模型的请求数/Token/成本；`SPARK_LITELLM_TRACK_USAGE=1` 时 `sync_litellm_config` 写入 `database_url` 开启 LiteLLM sqlite 跟踪。面板「模型用量」卡片用 DOM API 构建（零 XSS 面），LiteLLM 未开库时给出开启指引。`TestAggregateUsage` 7 用例（空形状/缺字段/别名归并），测试 121/121 |
+| `45511dc` | 10-16 | **feat: Liquid Glass 视觉刷新** — 移植 livewiki-web 的 Apple 玻璃材质体系到 `templates/dashboard.html`（纯 CSS，无新依赖）：材质令牌分层（nav 强 `saturate(180%) blur(20px)` / card 弱 `saturate(160%) blur(16px)`，不透明度 0.86/0.55 分级）；header 与 .card 换材质 + `--specular` inset 顶部高光；.card hover 弹簧上浮（`--ease-spring`）；body 深空渐变 + 四团彩色极光作为玻璃可折射底层（深色背景下 backdrop-filter 没有可模糊素材就没有视觉签名）；`prefers-reduced-motion` 全局关动效。同 commit 修正补丁引入的重复 `box-shadow`/`transition` 声明（后来者覆盖使高光与弹簧过渡不生效）与 .card:hover 尾部无效 CSS 残留。品牌绿 accent 未动。headless Chrome 截图验证材质生效，测试 121/121 |
+
 ## 2. 测试状态
 
-`114/114` passed at HEAD（`080934d`：105 基线（af9c7c3 时点）+ TestMetricHistory 9 用例）。运行：
+`121/121` passed at HEAD（`45511dc`：105 基线（af9c7c3 时点）+ TestMetricHistory 9 用例 + TestAggregateUsage 7 用例）。运行：
 
     cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
 
