@@ -1183,3 +1183,124 @@ class TestMetricHistory:
         finally:
             monitor_mod.history.clear()
 
+
+
+# ============ 模型用量统计（复刻自 OpenRouter/new-api 类网关分析） ============
+import json as _json  # noqa: E402
+
+
+class TestAggregateUsage:
+    """LiteLLM 用量聚合：两种端点形状 / 防御性解析 / 没开库时降级"""
+
+    def test_spend_logs_shape(self):
+        sections = {
+            "SPEND": _json.dumps([
+                {"model": "default", "spend": "0.0012", "total_tokens": 1500},
+                {"model": "default", "spend": "0.0008", "total_tokens": 900},
+                {"model": "qwen-pro", "spend": "0.002", "total_tokens": 3000},
+            ])
+        }
+        r = monitor_mod._aggregate_usage(sections)
+        assert r["enabled"] is True
+        assert r["total"]["requests"] == 3
+        assert r["total"]["tokens"] == 5400
+        assert r["total"]["spend"] == pytest.approx(0.004, abs=1e-6)
+        assert r["models"][0]["model"] == "default"  # 2 次排前
+        assert r["models"][0]["requests"] == 2
+        assert r["models"][1]["model"] == "qwen-pro"
+
+    def test_activity_shape(self):
+        sections = {
+            "ACTIVITY": _json.dumps({"models": [
+                {"model": "default", "n_requests": "120", "total_tokens": "500000", "spend": "0.52"},
+                {"model": "dsv4", "n_requests": "45", "total_tokens": "180000", "spend": "0.10"},
+            ]})
+        }
+        r = monitor_mod._aggregate_usage(sections)
+        assert r["total"]["requests"] == 165
+        assert r["total"]["tokens"] == 680000
+        assert r["total"]["spend"] == pytest.approx(0.62)
+        assert [m["model"] for m in r["models"]] == ["default", "dsv4"]
+
+    def test_both_sources_merged(self):
+        sections = {
+            "SPEND": _json.dumps([{"model": "a", "spend": 1, "total_tokens": 10}]),
+            "ACTIVITY": _json.dumps({"logs": [{"model": "a", "n_requests": 5, "total_tokens": 100, "spend": 2}]}),
+        }
+        r = monitor_mod._aggregate_usage(sections)
+        assert r["total"]["requests"] == 6
+        assert r["total"]["tokens"] == 110
+        assert r["total"]["spend"] == 3.0
+
+    def test_missing_fields_default(self):
+        sections = {
+            "SPEND": _json.dumps([{"model": "a"}, {"spend": "x", "total_tokens": None}, {"model": 123}]),
+        }
+        r = monitor_mod._aggregate_usage(sections)
+        assert r["total"]["requests"] == 3
+        assert r["total"]["spend"] == 0.0
+        names = {m["model"] for m in r["models"]}
+        assert "unknown" in names  # 模型名缺失不丢数据，归入 unknown
+
+    def test_empty_and_bad_json_degrade(self):
+        assert monitor_mod._aggregate_usage({})["enabled"] is False
+        assert monitor_mod._aggregate_usage({"SPEND": _json.dumps({"detail": "error"})})["enabled"] is False
+        assert monitor_mod._aggregate_usage({"ACTIVITY": "not json at all"})["enabled"] is False
+        assert monitor_mod._aggregate_usage({"SPEND": "[]"})["enabled"] is False
+
+    def test_usage_endpoint_wiring(self):
+        with monitor_mod.usage_lock:
+            monitor_mod.usage_state.clear()
+            monitor_mod.usage_state.update({
+                "enabled": True,
+                "total": {"requests": 2, "tokens": 100, "spend": 0.1},
+                "models": [{"model": "default", "requests": 2, "tokens": 100, "spend": 0.1}],
+                "last_update": 123.0,
+            })
+        try:
+            h = _mk_monitor_handler("/api/usage")
+            h.do_GET()
+            payload = h.captured["json"][0]
+            assert payload["enabled"] is True
+            assert payload["total"]["requests"] == 2
+            assert payload["models"][0]["model"] == "default"
+        finally:
+            with monitor_mod.usage_lock:
+                monitor_mod.usage_state.clear()
+                monitor_mod.usage_state.update({
+                    "enabled": False,
+                    "total": {"requests": 0, "tokens": 0, "spend": 0.0},
+                    "models": [],
+                    "last_update": 0,
+                })
+
+    def test_sync_config_track_usage_flag(self, monkeypatch):
+        """SPARK_LITELLM_TRACK_USAGE=1 时写出的配置带 sqlite 用量库；默认不带"""
+        written = []
+
+        def fake_ssh_exec(cmd, timeout=10):
+            written.append(cmd)
+            return ""  # existing 不含当前端口 → 触发写入
+
+        monkeypatch.setattr(monitor_mod, "ssh_exec", fake_ssh_exec)
+        monkeypatch.setattr(monitor_mod, "_restart_litellm_process", lambda: None)
+        models = [{
+            "id": "q",
+            "active_backend": "vllm",
+            "backends": {"vllm": {"port": 8001}},
+            "model_path": "/models/qwen",
+        }]
+
+        monkeypatch.setenv("SPARK_LITELLM_TRACK_USAGE", "1")
+        monitor_mod.sync_litellm_config("q", models)
+        writes = [c for c in written if "printf" in c and "litellm_config.yaml" in c]
+        assert writes, "应触发配置写入"
+        assert "database_url" in writes[0] and "sqlite" in writes[0]
+
+        written.clear()
+        monkeypatch.delenv("SPARK_LITELLM_TRACK_USAGE")
+        monitor_mod.sync_litellm_config("q", models)
+        writes = [c for c in written if "printf" in c and "litellm_config.yaml" in c]
+        assert writes, "端口不一致应再次写入"
+        assert "database_url" not in writes[0]
+

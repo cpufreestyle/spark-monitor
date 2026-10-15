@@ -49,6 +49,7 @@ Spark Monitor 是一个 **GPU 推理服务器监控与模型管理平台**，通
 4. **前端状态显示**: 前端通过轮询 API 获取模型实时状态，以视觉样式区分 running / starting / stopped
 5. **内存安全机制**: 启动前检查 GPU 可用显存，超阈值拒绝启动；OOM 保护自动停止低优先级模型
 7. **指标历史与趋势**: 采集线程每轮把关键指标（GPU 利用率/显存/温度、系统内存、load）写入每主机环形缓冲（默认 60 分钟，`SPARK_HISTORY_MINUTES` 可调；`history_lock` 独立于 `cache_lock`，读趋势不堵采集）；`GET /api/history` 返回桶均降采样后的时间序列（≤240 点/主机），面板渲染纯 SVG 折线（无前端依赖）。复刻自 Grafana/Datadog 类监控产品最核心的能力
+8. **模型用量统计**: LiteLLM 采集循环在同一次 SSH 里追加 `/global/activity` 与 `/spend/logs`（端点需 LiteLLM 配了 `database_url` 才有数据），纯函数 `_aggregate_usage` 对两种端点形状做防御性聚合；`GET /api/usage` 返回 `{enabled, total, models}`。设 `SPARK_LITELLM_TRACK_USAGE=1` 后 `sync_litellm_config` 自动向生成的配置写入 sqlite `database_url` 开启跟踪
 
 ---
 

@@ -178,6 +178,12 @@ h1 .icon { color: var(--accent); }
     display: flex; align-items: center; gap: 12px; margin-bottom: 12px;
 }
 .litellm-models { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* 模型用量 */
+.usage-hint { color: var(--text-faint); padding: 16px; text-align: center; font-size: 13px; line-height: 1.8; }
+.usage-row { margin-bottom: 10px; }
+.usage-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
+.usage-model { font-weight: 600; }
+.usage-meta { color: var(--text-faint); }
 .model-chip {
     padding: 4px 10px; background: rgba(0,150,255,0.08); border: 1px solid rgba(0,150,255,0.2);
     border-radius: 6px; font-size: 11px; font-family: "SF Mono", monospace; color: var(--blue);
@@ -366,6 +372,12 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
             <button class="btn btn-action" onclick="fetchLog('litellm')">📋 查看日志</button>
         </div>
         <div class="log-viewer" id="log-litellm" style="display:none;"></div>
+    </div>
+
+    <!-- 模型用量（复刻自 OpenRouter/new-api 类网关的用量分析） -->
+    <div class="card full-width">
+        <div class="card-title">📊 模型用量 <span id="usage-range" style="color:var(--text-faint); font-size:12px; font-weight:400;"></span></div>
+        <div id="usage-body"><div class="usage-hint">加载中...</div></div>
     </div>
 
     <!-- 服务管理 -->
@@ -972,6 +984,72 @@ function renderHistory(info){
 
 fetchHistory();
 setInterval(fetchHistory, 5000);
+
+// 模型用量：/api/usage 每 15s 一拉。LiteLLM 没开 database_url 时降级为开启指引
+async function fetchUsage(){
+    try{
+        const r = await fetch('/api/usage');
+        if(!r.ok) return;
+        renderUsage(await r.json());
+    }catch(e){ /* 用量拉取失败静默 */ }
+}
+
+function fmtTokens(n){
+    if(n >= 1000000) return (n/1000000).toFixed(1)+'M';
+    if(n >= 1000) return (n/1000).toFixed(1)+'k';
+    return String(n);
+}
+
+function usageHint(body, text){
+    body.innerHTML = '';
+    const hint = document.createElement("div");
+    hint.className = 'usage-hint';
+    hint.textContent = text;
+    body.appendChild(hint);
+}
+
+function renderUsage(info){
+    const body = document.getElementById('usage-body');
+    if(!body) return;
+    const range = document.getElementById('usage-range');
+    if(!info || !info.enabled){
+        if(range) range.textContent = '';
+        usageHint(body, 'LiteLLM 未返回用量数据。用量统计需要 LiteLLM 开启数据库：给 monitor 进程设置环境变量 SPARK_LITELLM_TRACK_USAGE=1 后重启，sync_litellm_config 会自动向 /tmp/litellm_config.yaml 写入 sqlite database_url。');
+        return;
+    }
+    const t = info.total || {};
+    const models = info.models || [];
+    if(range) range.textContent = '共 ' + (t.requests||0) + ' 次请求 · ' + fmtTokens(t.tokens||0) + ' tokens · $' + (t.spend||0).toFixed(4);
+    if(!models.length){ usageHint(body, "暂无用量记录"); return; }
+    const maxReq = Math.max.apply(null, models.map(m=>m.requests||0).concat([1]));
+    body.innerHTML = '';
+    models.forEach(m=>{
+        const row = document.createElement("div");
+        row.className = 'usage-row';
+        const head = document.createElement("div");
+        head.className = 'usage-head';
+        const name = document.createElement("span");
+        name.className = 'usage-model';
+        name.textContent = m.model;  // textContent 天然转义，远端模型名无需 escHtml
+        const meta = document.createElement("span");
+        meta.className = 'usage-meta';
+        meta.textContent = (m.requests||0) + ' 次 · ' + fmtTokens(m.tokens||0) + ' tok · $' + (m.spend||0).toFixed(4);
+        head.appendChild(name);
+        head.appendChild(meta);
+        const bar = document.createElement("div");
+        bar.className = 'bar';
+        const fill = document.createElement("div");
+        fill.className = 'bar-fill';
+        fill.style.width = Math.round((m.requests||0)/maxReq*100) + '%';
+        bar.appendChild(fill);
+        row.appendChild(head);
+        row.appendChild(bar);
+        body.appendChild(row);
+    });
+}
+
+fetchUsage();
+setInterval(fetchUsage, 15000);
 
 function fetchData(){
     fetch('/api/status').then(r=>r.json()).then(info=>{

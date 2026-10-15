@@ -95,6 +95,17 @@ litellm_state = {
 }
 litellm_lock = threading.Lock()
 
+# 模型用量统计（复刻自 OpenRouter/new-api 类网关的用量分析）。
+# LiteLLM 的用量端点（/spend/logs、/global/activity）只在配了 database_url 时
+# 才有数据；没开时 enabled=False，前端降级为开启指引。
+usage_state = {
+    "enabled": False,
+    "total": {"requests": 0, "tokens": 0, "spend": 0.0},
+    "models": [],  # [{model, requests, tokens, spend}] 按请求数降序
+    "last_update": 0,
+}
+usage_lock = threading.Lock()
+
 start_lock = threading.Lock()  # 启动互斥锁（防止并发启动多模型导致 OOM）
 
 # 告警状态追踪（避免重复发送）
@@ -963,13 +974,19 @@ def sync_litellm_config(active_model_id, models):
     model_path = model.get("model_path", "")
     # 生成 LiteLLM 配置（api_key 从环境变量读取，本地推理网关默认留空）
     litellm_api_key = os.environ.get("SPARK_LITELLM_API_KEY", "")
+    track_usage = os.environ.get("SPARK_LITELLM_TRACK_USAGE", "").lower() in ("1", "true", "yes")
+    db_line = (
+        "\ngeneral_settings:\n  database_url: sqlite:////tmp/litellm_usage.db\n"
+        if track_usage
+        else ""
+    )
     litellm_cfg = f"""model_list:
   - model_name: default
     litellm_params:
       model: openai/{model_path}
       api_base: http://127.0.0.1:{port}/v1
       api_key: "{litellm_api_key}"
-"""
+""" + db_line
     try:
         # 检查配置是否已一致
         existing = ssh_exec("cat /tmp/litellm_config.yaml 2>/dev/null", timeout=5)
@@ -1237,6 +1254,65 @@ def model_status_loop():
 
 
 # ============ LiteLLM 状态采集 ============
+def _usage_num(v, default=0):
+    """宽松数字 coercion：int/float 原样，数字字符串解析，其余 default"""
+    if isinstance(v, (int, float)):
+        return v
+    if isinstance(v, str):
+        try:
+            return float(v)
+        except ValueError:
+            return default
+    return default
+
+
+def _aggregate_usage(sections: dict) -> dict:
+    """聚合 LiteLLM 用量数据（纯函数，Node/单测可直接喂 sections）。
+
+    复刻自 OpenRouter / new-api 类网关的用量分析。LiteLLM 用量端点有两种形状：
+    - /spend/logs: [{model, spend, total_tokens, ...}, ...]（每条一次请求）
+    - /global/activity: {models: [...]} 或 {logs: [...]}（已按模型聚合，带 requests）
+    没开 database_url 时端点返回错误对象/空 —— enabled=False，前端展示开启指引。
+    """
+    entries = []
+    for key in ("SPEND", "ACTIVITY"):
+        parsed = _safe_json_loads(sections.get(key, "") or "", None)
+        if isinstance(parsed, list):
+            entries.extend(parsed)
+        elif isinstance(parsed, dict):
+            entries.extend(parsed.get("logs") or parsed.get("data") or parsed.get("models") or [])
+    models = {}
+    total = {"requests": 0, "tokens": 0, "spend": 0.0}
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        model = e.get("model") or e.get("model_group") or e.get("model_id") or "unknown"
+        req = _usage_num(e.get("requests", e.get("n_requests")), 1)  # spend/logs 每条即一次请求
+        tok = _usage_num(e.get("total_tokens", e.get("tokens")), 0)
+        spend = _usage_num(e.get("spend"), 0)
+        agg = models.setdefault(model, {"model": model, "requests": 0, "tokens": 0, "spend": 0.0})
+        agg["requests"] += req
+        agg["tokens"] += tok
+        agg["spend"] += spend
+        total["requests"] += req
+        total["tokens"] += tok
+        total["spend"] += spend
+    out_models = sorted(models.values(), key=lambda m: m["requests"], reverse=True)
+    for m in out_models:
+        m["requests"] = int(m["requests"])
+        m["tokens"] = int(m["tokens"])
+        m["spend"] = round(m["spend"], 6)
+    return {
+        "enabled": bool(out_models),
+        "total": {
+            "requests": int(total["requests"]),
+            "tokens": int(total["tokens"]),
+            "spend": round(total["spend"], 6),
+        },
+        "models": out_models,
+    }
+
+
 def litellm_status_loop():
     """定期检查 LiteLLM 状态（单次 SSH 调用）"""
     while True:
@@ -1244,8 +1320,10 @@ def litellm_status_loop():
             raw = ssh_exec(
                 "echo '===PS==='; ps aux | grep litellm | grep -v grep | head -3; "
                 "echo '===HEALTH==='; curl -s -m 5 http://127.0.0.1:4000/health 2>/dev/null; "
-                "echo '===MODELS==='; curl -s -m 5 http://127.0.0.1:4000/v1/models 2>/dev/null",
-                timeout=12
+                "echo '===MODELS==='; curl -s -m 5 http://127.0.0.1:4000/v1/models 2>/dev/null; "
+                "echo '===ACTIVITY==='; curl -s -m 5 http://127.0.0.1:4000/global/activity 2>/dev/null; "
+                "echo '===SPEND==='; curl -s -m 5 'http://127.0.0.1:4000/spend/logs?limit=200' 2>/dev/null",
+                timeout=15
             )
             sections = _parse_sections(raw)
 
@@ -1268,6 +1346,7 @@ def litellm_status_loop():
                 models_data = _safe_json_loads(sections.get("MODELS", "{}"), {})
                 models_list = [m.get("id", "?") for m in models_data.get("data", [])]
 
+            usage = _aggregate_usage(sections)
             with litellm_lock:
                 litellm_state["running"] = litellm_running
                 litellm_state["pid"] = pid
@@ -1275,6 +1354,10 @@ def litellm_status_loop():
                 litellm_state["unhealthy_count"] = unhealthy_count
                 litellm_state["models"] = models_list
                 litellm_state["last_update"] = time.time()
+            with usage_lock:
+                usage["last_update"] = time.time()
+                usage_state.clear()
+                usage_state.update(usage)
 
         except Exception as e:
             print(f"[LITELLM] ERROR: {e}", flush=True)
@@ -1623,6 +1706,11 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
 
         elif self.path == "/api/history":
             self._json_response(_history_snapshot(), ensure_ascii=False)
+
+        elif self.path == "/api/usage":
+            with usage_lock:
+                payload = dict(usage_state)
+            self._json_response(payload, ensure_ascii=False)
 
         elif self.path.startswith("/api/service/") and self.path.endswith("/log"):
             service = self.path.split("/")[3]
