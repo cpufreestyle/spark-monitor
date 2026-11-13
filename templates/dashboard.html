@@ -1,16 +1,23 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="tribute">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>⚡ Spark 服务器监控</title>
+<script>
+/* 主题引导：在首帧绘制前确定主题，避免小黑屏到标准版时的闪烁（FOUC） */
+(function(){try{var t=localStorage.getItem('spark_theme');if(t==='standard'){document.documentElement.setAttribute('data-theme','standard');}}catch(e){}})();
+</script>
 <style>
 :root {
     --bg: #0a0a0f;
     --card-bg: rgba(20,20,30,0.85);
     --card-border: rgba(80,80,120,0.25);
     --accent: #76b900;
-    --accent-glow: rgba(118,185,0,0.15);
+    /* 品牌绿可变量化：致敬特别版只覆盖变量值即可整体换肤 */
+    --accent-rgb: 118,185,0;
+    --accent-glow: rgba(var(--accent-rgb),0.15);
+    --accent-deep: #4a8a00;
     --blue: #0096ff;
     --blue-glow: rgba(0,150,255,0.12);
     --warn: #ffb400;
@@ -23,6 +30,12 @@
     --glass-blur: blur(12px);
     --glass-blur-nav: saturate(180%) blur(20px);
     --glass-blur-card: saturate(160%) blur(16px);
+    --gpu-card-bg: linear-gradient(135deg, rgba(20,20,30,0.9) 0%, rgba(10,30,10,0.85) 100%);
+    --aurora: radial-gradient(58% 48% at 10% 4%, rgba(var(--accent-rgb),0.24), transparent 70%),
+              radial-gradient(48% 42% at 92% 18%, rgba(122,92,255,0.22), transparent 70%),
+              radial-gradient(52% 38% at 46% 104%, rgba(0,150,255,0.18), transparent 70%),
+              radial-gradient(38% 32% at 18% 66%, rgba(255,116,64,0.11), transparent 70%);
+    --body-base: linear-gradient(135deg, #0a0d1a 0%, #0f1228 50%, #141028 100%);
     --glass-bg-nav: rgba(13, 15, 28, 0.86);
     --glass-bg-card: rgba(22, 26, 44, 0.55);
     --glass-border: rgba(255, 255, 255, 0.09);
@@ -30,15 +43,41 @@
     --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
     color-scheme: dark;
 }
+
+/* ===== 致敬特别版（Tribute Edition）=====
+   应用户要求制作的中立致意皮肤：黑金配色 + 致敬横幅。
+   纯视觉层，不触及任何 API / 业务逻辑；NVIDIA 品牌绿保留为标准版默认。
+   只覆盖变量值，因此上方所有 rgba(var(--accent-rgb),…) 自动跟随换肤。 */
+:root[data-theme="tribute"] {
+    --accent: #d4af37;
+    --accent-rgb: 212,175,55;
+    --accent-glow: rgba(212,175,55,0.14);
+    --accent-deep: #8a6d1f;
+    --bg: #050505;
+    --card-bg: rgba(20,17,10,0.6);
+    --card-border: rgba(212,175,55,0.18);
+    --text: #f0ead8;
+    --text-dim: #a99e83;
+    --text-faint: #6b6350;
+    --glass-bg-nav: rgba(12,10,6,0.9);
+    --glass-bg-card: rgba(20,17,10,0.6);
+    --glass-border: rgba(212,175,55,0.16);
+    --specular: inset 0 1px 0 rgba(255,215,120,0.1);
+    --gpu-card-bg: linear-gradient(135deg, rgba(26,22,13,0.92) 0%, rgba(6,5,3,0.9) 100%);
+    --body-base: radial-gradient(120% 80% at 50% -10%, #14100a 0%, #050505 55%, #000000 100%);
+    --aurora: radial-gradient(58% 48% at 10% 4%, rgba(212,175,55,0.2), transparent 70%),
+              radial-gradient(48% 42% at 92% 18%, rgba(255,215,120,0.1), transparent 70%),
+              radial-gradient(52% 38% at 46% 104%, rgba(212,175,55,0.08), transparent 70%),
+              radial-gradient(38% 32% at 18% 66%, rgba(255,180,80,0.06), transparent 70%);
+    color-scheme: dark;
+}
+:root[data-theme="tribute"] body { background: var(--body-base); }
 * { box-sizing: border-box; margin:0; padding:0; }
 body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
-    background: linear-gradient(135deg, #0a0d1a 0%, #0f1228 50%, #141028 100%);
+    background: var(--body-base);
     /* 极光底层：给玻璃材质提供可折射的色块，blur+saturate 才有视觉签名 */
-    background-image: radial-gradient(58% 48% at 10% 4%, rgba(118,185,0,0.24), transparent 70%),
-                      radial-gradient(48% 42% at 92% 18%, rgba(122,92,255,0.22), transparent 70%),
-                      radial-gradient(52% 38% at 46% 104%, rgba(0,150,255,0.18), transparent 70%),
-                      radial-gradient(38% 32% at 18% 66%, rgba(255,116,64,0.11), transparent 70%);
+    background-image: var(--aurora);
     color: var(--text);
     padding: 16px;
     min-height: 100vh;
@@ -54,6 +93,37 @@ body {
         scroll-behavior: auto !important;
     }
 }
+
+/* 致敬横幅 + 主题切换按钮 */
+.tribute-banner {
+    display: none;
+    align-items: center; gap: 12px;
+    padding: 11px 18px; margin-bottom: 16px;
+    background: var(--glass-bg-card);
+    -webkit-backdrop-filter: var(--glass-blur-card);
+    backdrop-filter: var(--glass-blur-card);
+    border: 1px solid var(--glass-border);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius);
+    box-shadow: var(--specular), 0 4px 24px rgba(0,0,0,0.3);
+    font-size: 13px; color: var(--text);
+}
+:root[data-theme="tribute"] .tribute-banner { display: flex; }
+.tribute-banner .tb-icon { font-size: 17px; flex-shrink: 0; }
+.tribute-banner .tb-text { line-height: 1.55; }
+.tribute-banner .tb-text b { color: var(--accent); font-weight: 700; }
+.tribute-banner .tb-sub { display: block; color: var(--text-dim); font-size: 12px; margin-top: 2px; }
+.theme-toggle {
+    appearance: none; -webkit-appearance: none; cursor: pointer;
+    padding: 6px 14px; font-size: 12px; font-family: inherit;
+    color: var(--accent);
+    background: rgba(var(--accent-rgb),0.12);
+    border: 1px solid rgba(var(--accent-rgb),0.3);
+    border-radius: 999px;
+    transition: transform 0.25s var(--ease-spring), background 0.25s var(--ease-spring);
+}
+.theme-toggle:hover { background: rgba(var(--accent-rgb),0.24); transform: translateY(-1px); }
+.theme-toggle:active { transform: translateY(0) scale(0.97); }
 
 /* Header */
 header {
@@ -73,12 +143,12 @@ h1 .icon { color: var(--accent); }
 .active-model-bar {
     display: flex; align-items: center; gap: 8px;
     padding: 6px 14px; margin-top: 8px;
-    background: rgba(118,185,0,0.06); border: 1px solid rgba(118,185,0,0.2);
+    background: rgba(var(--accent-rgb),0.06); border: 1px solid rgba(var(--accent-rgb),0.2);
     border-radius: 8px; font-size: 13px;
 }
 .active-model-bar .label { color: var(--text-dim); font-size: 11px; white-space: nowrap; }
 .active-model-bar .model-id { color: var(--accent); font-weight: 600; font-family: "SF Mono", monospace; font-size: 12px; word-break: break-all; }
-.active-model-bar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(118,185,0,0.6); animation: pulse 2s infinite; flex-shrink: 0; }
+.active-model-bar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(var(--accent-rgb),0.6); animation: pulse 2s infinite; flex-shrink: 0; }
 .active-model-bar.idle { background: rgba(80,80,120,0.06); border-color: rgba(80,80,120,0.2); }
 .active-model-bar.idle .dot { background: #555; box-shadow: none; animation: none; }
 .active-model-bar.idle .model-id { color: var(--text-faint); font-weight: 400; }
@@ -88,7 +158,7 @@ h1 .icon { color: var(--accent); }
     font-weight: 600; letter-spacing: 0.3px;
     display: flex; align-items: center; gap: 6px;
 }
-.badge-ok { background: var(--accent-glow); color: var(--accent); border: 1px solid rgba(118,185,0,0.3); }
+.badge-ok { background: var(--accent-glow); color: var(--accent); border: 1px solid rgba(var(--accent-rgb),0.3); }
 .badge-err { background: rgba(255,80,80,0.12); color: var(--err); border: 1px solid rgba(255,80,80,0.3); }
 .badge-wait { background: rgba(255,180,0,0.12); color: var(--warn); border: 1px solid rgba(255,180,0,0.3); }
 .badge-dot {
@@ -129,14 +199,14 @@ h1 .icon { color: var(--accent); }
 .metric-unit { font-size: 14px; color: var(--text-dim); font-weight: 400; margin-left: 2px; }
 .metric-sub { font-size: 12px; color: var(--text-dim); margin-top: 3px; }
 .bar { width:100%; height:5px; background:rgba(40,40,60,0.6); border-radius:3px; margin-top:8px; overflow:hidden; }
-.bar-fill { height:100%; border-radius:3px; transition: width 0.5s ease; background: linear-gradient(90deg,var(--accent),#4a8a00); }
+.bar-fill { height:100%; border-radius:3px; transition: width 0.5s ease; background: linear-gradient(90deg,var(--accent),var(--accent-deep)); }
 .bar-fill.warn { background: linear-gradient(90deg,var(--warn),#cc8800); }
 .bar-fill.crit { background: linear-gradient(90deg,var(--err),#cc0000); }
 
 /* GPU card special */
 .gpu-card {
-    background: linear-gradient(135deg, rgba(20,20,30,0.9) 0%, rgba(10,30,10,0.85) 100%);
-    border-color: rgba(118,185,0,0.2);
+    background: var(--gpu-card-bg);
+    border-color: rgba(var(--accent-rgb),0.2);
 }
 .gpu-card .metric { color: var(--accent); }
 .gpu-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:16px; }
@@ -150,9 +220,9 @@ h1 .icon { color: var(--accent); }
     transition: all 0.25s;
 }
 .model-item.active {
-    border-color: rgba(118,185,0,0.4);
-    background: rgba(118,185,0,0.04);
-    box-shadow: 0 0 12px rgba(118,185,0,0.08);
+    border-color: rgba(var(--accent-rgb),0.4);
+    background: rgba(var(--accent-rgb),0.04);
+    box-shadow: 0 0 12px rgba(var(--accent-rgb),0.08);
 }
 .model-item:hover { border-color: rgba(100,100,140,0.4); background: rgba(30,30,45,0.7); }
 .model-info { flex: 1; min-width: 0; }
@@ -161,7 +231,7 @@ h1 .icon { color: var(--accent); }
 .model-meta { font-size: 11px; color: var(--text-faint); margin-top: 4px; font-family: "SF Mono", monospace; }
 .model-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.status-dot.running { background: var(--accent); box-shadow: 0 0 8px rgba(118,185,0,0.6); animation: pulse 2s infinite; }
+.status-dot.running { background: var(--accent); box-shadow: 0 0 8px rgba(var(--accent-rgb),0.6); animation: pulse 2s infinite; }
 .status-dot.loading { background: var(--warn); box-shadow: 0 0 8px rgba(255,180,0,0.6); animation: pulse 1s infinite; }
 .status-dot.stopped { background: #444; }
 
@@ -174,13 +244,13 @@ h1 .icon { color: var(--accent); }
 }
 .backend-opt:hover { color: var(--text); }
 .backend-opt.selected { background: rgba(0,150,255,0.2); color: var(--blue); }
-.backend-opt.running { background: rgba(118,185,0,0.15); color: var(--accent); }
+.backend-opt.running { background: rgba(var(--accent-rgb),0.15); color: var(--accent); }
 .backend-opt.incompatible { opacity: 0.35; cursor: not-allowed; text-decoration: line-through; }
 .backend-tag {
     display: inline-block; padding: 2px 8px; font-size: 10px; font-weight: 600;
     border-radius: 4px; text-transform: uppercase;
 }
-.backend-tag.vllm { background: rgba(118,185,0,0.12); color: var(--accent); }
+.backend-tag.vllm { background: rgba(var(--accent-rgb),0.12); color: var(--accent); }
 .backend-tag.sglang { background: rgba(255,150,0,0.12); color: #ff9600; }
 
 /* Buttons */
@@ -189,8 +259,8 @@ h1 .icon { color: var(--accent); }
     font-size: 12px; font-weight: 600; cursor: pointer;
     transition: all 0.15s; white-space: nowrap;
 }
-.btn-start { background: rgba(118,185,0,0.15); color: var(--accent); }
-.btn-start:hover { background: rgba(118,185,0,0.3); }
+.btn-start { background: rgba(var(--accent-rgb),0.15); color: var(--accent); }
+.btn-start:hover { background: rgba(var(--accent-rgb),0.3); }
 .btn-stop { background: rgba(255,80,80,0.12); color: var(--err); }
 .btn-stop:hover { background: rgba(255,80,80,0.25); }
 .btn-switch { background: rgba(0,150,255,0.15); color: var(--blue); }
@@ -345,10 +415,19 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
         </div>
     </div>
     <div style="display:flex;align-items:center;gap:12px">
+        <button id="theme-toggle" class="theme-toggle" type="button">✨ 致敬特别版</button>
         <span id="mem-indicator" style="font-size:12px;opacity:0.8"></span>
         <span class="badge badge-wait" id="badge"><span class="badge-dot"></span> 连接中</span>
     </div>
 </header>
+
+<div class="tribute-banner" id="tribute-banner" role="note">
+    <span class="tb-icon">🧡</span>
+    <span class="tb-text">
+        <b>致敬 黄仁勋</b> — NVIDIA 创始人与 CEO，把 GPU 计算带进 AI 时代的人。
+        <span class="tb-sub">愿希望与你同行，好运常伴 🍀 · Spark Monitor 致敬特别版（黑金主题）</span>
+    </span>
+</div>
 
 <div class="grid">
     <!-- GPU 状态 -->
@@ -506,6 +585,31 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
 const fmt = (n,d=1) => n==null?'—':Number(n).toFixed(d);
 const intFmt = n => n==null?'—':Math.round(n);
 function barClass(pct,w=70,c=90){ return pct>=c?'crit':pct>=w?'warn':''; }
+
+/* ===== 致敬特别版：主题切换（标准版 ⇄ 致敬特别版）=====
+   纯视觉层：只改 <html data-theme>，配色全部走 CSS 变量，无需重载页面 */
+function accentRgb() {
+    return getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb').trim() || '118,185,0';
+}
+function currentTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'standard' ? 'standard' : 'tribute';
+}
+function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    var btn = document.getElementById('theme-toggle');
+    if (btn) {
+        var tribute = theme !== 'standard';
+        btn.textContent = tribute ? '✨ 致敬特别版' : '⚡ 标准版';
+        btn.title = tribute ? '切换到标准版（NVIDIA 品牌绿）' : '切换到致敬特别版（黑金主题）';
+    }
+    try { localStorage.setItem('spark_theme', theme); } catch (e) {}
+}
+function toggleTheme() {
+    applyTheme(currentTheme() === 'tribute' ? 'standard' : 'tribute');
+}
+applyTheme(currentTheme());
+var _themeBtn = document.getElementById('theme-toggle');
+if (_themeBtn) { _themeBtn.addEventListener('click', toggleTheme); }
 
 function updateSystemData(data, info) {
     const b = document.getElementById('badge');
@@ -924,7 +1028,7 @@ function updateActiveModelHeader(models, activeModel) {
         }).join(', ');
         nameEl.textContent = names;
         bar.classList.remove('idle');
-        bar.style.borderColor = 'rgba(118,185,0,0.2)';
+        bar.style.borderColor = 'rgba(' + accentRgb() + ',0.2)';
     } else if(loading.length > 0) {
         const names = loading.map(m => {
             const backend = m.active_backend || '';

@@ -4,15 +4,21 @@
 # 双击行为: 探测 :8888 → 未起则 launchctl kickstart 拉起 com.user.spark-monitor
 #           (等待≤40s) → 打开 Web UI (Chrome 在跑则复用, 否则新开窗口) → 通知
 # 幂等: 已存在则旧包先归档到 /tmp/spark-monitor-archive/ 再覆盖
-# 用法:  bash scripts/make_desktop_shortcut.sh
+# 参数化: 默认生成标准版; 致敬特别版示例
+#   APP_NAME="Spark Monitor 特别版" \
+#   ICNS="$PWD/assets/SparkMonitorTribute.icns" \
+#   BUNDLE_ID="com.user.spark-monitor.tribute.desktop" \
+#   bash scripts/make_desktop_shortcut.sh
 # ============================================================
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="Spark Monitor"
+APP_NAME="${APP_NAME:-Spark Monitor}"
 DESKTOP="$HOME/Desktop"
-ICNS="$DIR/assets/SparkMonitor.icns"
-LAUNCH_LABEL="com.user.spark-monitor"
+ICNS="${ICNS:-$DIR/assets/SparkMonitor.icns}"
+LAUNCH_LABEL="${LAUNCH_LABEL:-com.user.spark-monitor}"
+ICNS_BASENAME="${ICNS_BASENAME:-$(basename "$ICNS")}"
+BUNDLE_ID="${BUNDLE_ID:-com.user.spark-monitor.desktop}"
 WEB_PORT="8888"
 WEB_URL="http://127.0.0.1:${WEB_PORT}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -59,19 +65,19 @@ on run
 	else
 		do shell script "open -na 'Google Chrome' " & quoted form of webURL
 	end if
-	display notification "Spark Monitor 面板已打开" with title "Spark Monitor" subtitle webURL
+	display notification "__APP_NAME__ 面板已打开" with title "__APP_NAME__" subtitle webURL
 end run
 APPLESCRIPT
-sed -i.bak -e "s|__REPO_DIR__|$DIR|g" -e "s|__WEB_URL__|$WEB_URL|g" -e "s|__PORT__|$WEB_PORT|g" -e "s|__LABEL__|$LAUNCH_LABEL|g" "$BUILD/main.applescript"
+sed -i.bak -e "s|__REPO_DIR__|$DIR|g" -e "s|__WEB_URL__|$WEB_URL|g" -e "s|__PORT__|$WEB_PORT|g" -e "s|__LABEL__|$LAUNCH_LABEL|g" -e "s|__APP_NAME__|$APP_NAME|g" "$BUILD/main.applescript"
 
 # 2) 编译为 .app bundle
 osacompile -o "$BUILD/$APP_NAME.app" "$BUILD/main.applescript"
 
 # 3) 图标 + Info.plist (关闭启动屏, 指定 icon)
-cp "$ICNS" "$BUILD/$APP_NAME.app/Contents/Resources/SparkMonitor.icns"
+cp "$ICNS" "$BUILD/$APP_NAME.app/Contents/Resources/$ICNS_BASENAME"
 PLIST="$BUILD/$APP_NAME.app/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile SparkMonitor.icns" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.user.spark-monitor.desktop" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.user.spark-monitor.desktop" "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile $ICNS_BASENAME" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $BUNDLE_ID" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$PLIST"
 if /usr/libexec/PlistBuddy -c "Print :OSAAppletShowStartupScreen" "$PLIST" >/dev/null 2>&1; then
   /usr/libexec/PlistBuddy -c "Set :OSAAppletShowStartupScreen bool false" "$PLIST"
 else
