@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-10-16（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）· 工作树：干净（至此全部已提交）
+> 交接日期：2026-11-14（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）· 工作树：干净（至此全部已提交）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -20,10 +20,11 @@
 
 | `df48bd2` | 10-16 | **feat: 模型用量/成本统计** — 复刻 LiteLLM/OpenRouter/new-api 类网关的分析能力：后台采集循环追加请求 LiteLLM `/global/activity` 与 `/spend/logs`；`_aggregate_usage()` 纯函数做双形状归一（spend/logs 逐条 + global/activity 聚合，按模型别名归并）；`GET /api/usage` 返回按模型的请求数/Token/成本；`SPARK_LITELLM_TRACK_USAGE=1` 时 `sync_litellm_config` 写入 `database_url` 开启 LiteLLM sqlite 跟踪。面板「模型用量」卡片用 DOM API 构建（零 XSS 面），LiteLLM 未开库时给出开启指引。`TestAggregateUsage` 7 用例（空形状/缺字段/别名归并），测试 121/121 |
 | `45511dc` | 10-16 | **feat: Liquid Glass 视觉刷新** — 移植 livewiki-web 的 Apple 玻璃材质体系到 `templates/dashboard.html`（纯 CSS，无新依赖）：材质令牌分层（nav 强 `saturate(180%) blur(20px)` / card 弱 `saturate(160%) blur(16px)`，不透明度 0.86/0.55 分级）；header 与 .card 换材质 + `--specular` inset 顶部高光；.card hover 弹簧上浮（`--ease-spring`）；body 深空渐变 + 四团彩色极光作为玻璃可折射底层（深色背景下 backdrop-filter 没有可模糊素材就没有视觉签名）；`prefers-reduced-motion` 全局关动效。同 commit 修正补丁引入的重复 `box-shadow`/`transition` 声明（后来者覆盖使高光与弹簧过渡不生效）与 .card:hover 尾部无效 CSS 残留。品牌绿 accent 未动。headless Chrome 截图验证材质生效，测试 121/121 |
+| `b570416` | 11-14 | **feat: 致敬特别版** — 应用户要求制作的中立致意视觉版（仅视觉层，未触及任何 API 或业务逻辑）：`templates/dashboard.html` 13 处改动（`data-theme="tribute"` 默认主题、黑金 token 独立分层、header 与 .card 换黑金材质 + hover 弹簧、body 深空渐变、`prefers-reduced-motion` 关动效、致敬横幅 `role="note"`、右上角「✨ 致敬特别版」切换按钮、localStorage `spark_theme` 记忆 + `<title>` 后内联 bootstrap 脚本防闪灼）；`scripts/make_tribute_icon.py` 可复现黑金波形图标（纯黑底 BG_TOP(13,11,9)→(0,0,0)、芯片 rect 0.235/0.265/0.765/0.735、波形占高 76%、BAR_HEIGHTS=[0.30,0.52,0.72,1.00,0.70,0.44,0.24]、径向柔光），产物 `assets/icon_1024_tribute.png` + `assets/SparkMonitorTribute.iconset/` + `assets/SparkMonitorTribute.icns`；`scripts/make_desktop_shortcut.sh` 参数化 `APP_NAME`/`ICNS`/`BUNDLE_ID`/`LAUNCH_LABEL`，标准版与特别版共用一份脚本。桌面产物 `~/Desktop/Spark Monitor 特别版.app`（bundle id `com.user.spark-monitor.tribute.desktop`，`codesign --verify` 通过）。文案只陈述可验证事实（NVIDIA 创始人兼 CEO、把 GPU 计算带进 AI 时代），不涉及任何人事评价。headless Chrome 1440×3200 全页截图确认渲染正常，测试 121/121 |
 
 ## 2. 测试状态
 
-`121/121` passed at HEAD（`45511dc`：105 基线（af9c7c3 时点）+ TestMetricHistory 9 用例 + TestAggregateUsage 7 用例）。运行：
+`121/121` passed at HEAD（`b570416`：105 基线（af9c7c3 时点）+ TestMetricHistory 9 用例 + TestAggregateUsage 7 用例；`b570416` 为纯视觉层提交，测试基线不变）。运行：
 
     cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
 
@@ -111,7 +112,7 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 | `TestStopOtherModelsOnHost` | 4 | docker ps 命令字符串钉死单花括号 / 停其他模型运行中容器 / 跨主机模型不误停 / 停目标自身其他后端 |
 | `TestDashboardFallback` | 2 | 降级页四段完整 / mock `open` 抛错走 except 分支并整页降级 |
 
-## 8. 桌面快捷方式与图标（`4513393` + 本次会话未提交）
+## 8. 桌面快捷方式与图标（`4513393` / `ea28aaf` / `b570416`）
 
 ### 8.1 已提交部分
 - **桌面应用**：`~/Desktop/Spark Monitor.app`（AppleScript applet，ad-hoc 签名）
@@ -142,6 +143,24 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 1. ✅ v4 图标已提交入库（`ea28aaf`）
 2. ✅ 迭代产物已归档清理，`assets/` 只保留最终版（母图 `icon_1024.png` 已于 `c994eb8` 入库）
 3. 图标为用户确认的「大波形版」；再迭代仍以 Pillow 调参最可控（避坑：overlay 层不可直接 `putalpha(mask)`，须用 `Image.alpha_composite` 合成，否则圆角外纯黑）
+
+### 8.3 致敬特别版图标与桌面 .app（已提交 `b570416`，2026-11-14）
+应用户要求制作的中立致意视觉版，**仅视觉层，未改动任何 API 或业务逻辑**：
+- **黑金图标**：`scripts/make_tribute_icon.py`（Pillow 代码生成，可复现）；产物 `assets/icon_1024_tribute.png`（128.0K）+ `assets/SparkMonitorTribute.iconset/`（10 png，344K）+ `assets/SparkMonitorTribute.icns`（449.6K）
+- **设计规格**：纯黑底 `BG_TOP=(13,11,9)` → `BG_BOTTOM=(0,0,0)`（实测背景各通道 ≤18）；芯片 rect `(0.235,0.265,0.765,0.735)`；波形 `pad_x=cw*0.05`、`bw=slot*0.64`、`max_h=ch*0.76`、`BAR_HEIGHTS=[0.30,0.52,0.72,1.00,0.70,0.44,0.24]`；`soft_glow()` 径向椭圆柔光垫在柱下；squircle 22.37%、4x 超采样
+- **脚本参数化**：`scripts/make_desktop_shortcut.sh` 新增 `APP_NAME` / `ICNS` / `ICNS_BASENAME` / `BUNDLE_ID` / `LAUNCH_LABEL` 环境变量，标准版与特别版共用一份脚本
+- **桌面产物**：`~/Desktop/Spark Monitor 特别版.app`（`CFBundleIdentifier=com.user.spark-monitor.tribute.desktop`、`CFBundleIconFile=SparkMonitorTribute.icns`、`CFBundleName=Spark Monitor 特别版`、`OSAAppletShowStartupScreen=false`），`codesign --verify --verbose` → `valid on disk` + `satisfies its Designated Requirement`；标准版 `~/Desktop/Spark Monitor.app` 同步重生成，无回归
+- **文案口径**：只陈述可验证事实（NVIDIA 创始人兼 CEO、把 GPU 计算带进 AI 时代），中立致意，不涉及任何人事评价。用户提到的「被罢免」说法截至 2026-11-14 无公开证据佐证，**代码与文档均未把它当事实写入**
+- ⚠️ `.app` 构建暂存目录 `/tmp/spark-desktop-app-build-*` 与归档 `/tmp/spark-monitor-archive/*` 仍在 `/tmp`（用户偏好持久物应进 repo，此处为本次明确要求的桌面 .app 产物，暂未迁入 repo）
+
+### 8.4 本轮环境与验证事实（2026-11-14）
+- **`.venv` 已重建**：系统 `python3` 为 Homebrew Python 3.15.2（无 paramiko/pytest），PEP 668 拒绝直装、PyPI 直连超时、本机无代理 → 用 `python3 -m venv .venv` + 清华镜像 `pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt` 解决（paramiko-5.1.0 / pytest-9.2.0 / requests-2.34.2 / cryptography-50.0.2）
+- **`.venv/` 与 `.video_agent/` 均已在 `.gitignore`**，P4 工作区卫生两项实际已解决；`assets/icon_1024.png` 已于 `c994eb8` 入库（早期结论有误）
+- **冒烟端口用 8888，不要传 `SPARK_HTTP_PORT`**：`monitor.py` 从 `.env` 加载 `SPARK_HTTP_PORT=8888`，**会覆盖 shell 传入的环境变量**（曾误以为服务监听 18999、时有时无；`lsof` 把 8888 显示为 `*:ddi-tcp-1` 是 `/etc/services` 的 `ddi-tcp-1 8888/tcp` 显示映射，非异常）
+- **冒烟结果**：`/` 200（58168 bytes，tribute-banner 7 命中、data-theme="tribute" 4 命中、theme-toggle 6 命中）、`/api/status` `/api/history` `/api/usage` `/api/models` 全 200；t=3/8/15/25/40s 五次 curl 稳定 200
+- **视觉验收**：headless Chrome（`/Applications/Google Chrome.app`，157.0.8103.51）`--screenshot` 1440×1000 与 1440×3200 全页渲染，黑金主题/致敬横幅/切换按钮/GPU 卡/历史区/进程区/Docker 区全部正常。注意 chrome-devtools MCP 与 playwright MCP 本轮均因 profile 锁 / browsers 未安装不可用，系统 Chrome headless 是可靠替代
+- **测试**：`.venv/bin/python3 -m pytest test_monitor.py -q` → **121 passed**（0.14s）
+- **SSH 现象**：DGX 主机 SSH 日志刷 `Error reading SSH protocol banner` / `No existing session`，期间曾短暂 ESTABLISHED 到 `c-73-237-141-115.hsd1.ga.comcast.net:1919` 后又断 → 远端不稳定，与 P3（DGX 不可达，已由用户取消）一致，不影响 HTTP 面板
 
 ## 9. 收尾：已提交（`ea28aaf` + `c994eb8`）
 
