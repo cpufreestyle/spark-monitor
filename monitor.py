@@ -1685,6 +1685,9 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
                         "consecutive_failures": ssh_state["consecutive_failures"],
                         "last_success": ssh_state["last_success"],
                         "last_error": ssh_state["last_error"],
+                        "last_error_kind": ssh_state.get("last_error_kind", ""),
+                        "hint": ssh_state.get("last_error_hint", ""),
+                        "cooldown_seconds": ssh_state.get("cooldown_seconds", 0),
                     },
                 }
             self._json_response(payload, ensure_ascii=False)

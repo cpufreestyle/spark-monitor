@@ -1304,3 +1304,57 @@ class TestAggregateUsage:
         assert writes, "端口不一致应再次写入"
         assert "database_url" not in writes[0]
 
+
+class TestClassifySshError:
+    """SSH 异常文本分类：供面板展示中文提示，不改变任何连接行为"""
+
+    @pytest.mark.parametrize("msg,kind", [
+        ("Error reading SSH protocol banner", "banner_missing"),
+        ("Connection closed by remote host", "banner_missing"),
+        ("No existing session", "banner_missing"),
+        ("Connection timed out during banner exchange", "banner_missing"),
+        ("Authentication failed.", "auth_failed"),
+        ("Permission denied (publickey).", "auth_failed"),
+        ("Bad authentication type", "auth_failed"),
+        ("[Errno 61] Connection refused", "refused"),
+        ("timed out", "timeout"),
+        ("TimeoutError: timed out", "timeout"),
+        ("getaddrinfo failed", "network"),
+        ("No route to host", "network"),
+        ("Network is unreachable", "network"),
+        ("something totally unexpected", "unknown"),
+    ])
+    def test_classify(self, msg, kind):
+        assert ssh_utils.classify_ssh_error(msg) == kind
+
+    @pytest.mark.parametrize("msg", ["", None])
+    def test_classify_empty(self, msg):
+        assert ssh_utils.classify_ssh_error(msg) == "unknown"
+
+    def test_hints_cover_all_kinds(self):
+        # 每个分类键都必须有中文提示，面板才能直接展示
+        assert ssh_utils.classify_ssh_error("x") in ssh_utils.SSH_ERROR_HINTS
+        for key in ("banner_missing", "auth_failed", "timeout",
+                    "refused", "network", "unknown"):
+            assert key in ssh_utils.SSH_ERROR_HINTS
+            assert ssh_utils.SSH_ERROR_HINTS[key]
+
+
+class TestFailureCooldown:
+    """熔断冷却：连续失败每满阈值翻倍，封顶 SSH_CIRCUIT_COOLDOWN_MAX"""
+
+    @pytest.mark.parametrize("failures,expected", [
+        (0, 60), (5, 60), (9, 60),
+        (10, 60), (20, 120), (30, 240), (40, 480),
+        (50, 960), (60, 1800), (200, 1800),
+    ])
+    def test_cooldown_curve(self, failures, expected):
+        assert ssh_utils.failure_cooldown(failures) == expected
+
+    def test_cooldown_monotonic_and_capped(self):
+        prev = 0
+        for failures in range(0, 400, 5):
+            cur = ssh_utils.failure_cooldown(failures)
+            assert cur >= prev
+            assert cur <= ssh_utils.SSH_CIRCUIT_COOLDOWN_MAX
+            prev = cur

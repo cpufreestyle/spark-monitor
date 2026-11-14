@@ -622,9 +622,13 @@ function updateSystemData(data, info) {
     // SSH 连接状态显示
     const sshInfo = info.ssh || {};
     if(sshInfo.status && sshInfo.status !== 'connected') {
-        const sshLabel = sshInfo.status === 'circuit_open' ? 'SSH 熔断' : sshInfo.status === 'reconnecting' ? 'SSH 重连中' : 'SSH 断开';
+        let sshLabel = sshInfo.status === 'circuit_open' ? 'SSH 熔断' : sshInfo.status === 'reconnecting' ? 'SSH 重连中' : 'SSH 断开';
+        if(sshInfo.consecutive_failures) sshLabel += ' (' + sshInfo.consecutive_failures + '次)';
+        if(sshInfo.status === 'circuit_open' && sshInfo.cooldown_seconds) sshLabel += ' · 冷却 ' + sshInfo.cooldown_seconds + 's';
+        if(sshInfo.hint) sshLabel += ' · ' + sshInfo.hint;
         b.className = 'badge badge-err';
-        b.innerHTML = '<span class="badge-dot"></span> ' + sshLabel + (sshInfo.consecutive_failures ? ` (${sshInfo.consecutive_failures}次)` : '');
+        b.innerHTML = '<span class="badge-dot"></span> ' + sshLabel;
+        b.title = sshInfo.last_error || '';
     }
 
     const g = data.gpu||{};

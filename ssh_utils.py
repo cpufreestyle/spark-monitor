@@ -56,11 +56,56 @@ ssh_state = {
     "last_failure": 0,
     "last_error": "",
     "circuit_open_until": 0,       # 熔断器打开截止时间
+    "last_error_kind": "",         # 最近一次失败的错误分类（classify_ssh_error 的返回值）
+    "last_error_hint": "",         # 面板展示用中文提示（只取本地常量表，不回显原始异常）
+    "cooldown_seconds": 0,         # 当前熔断冷却时长，0 表示未熔断
 }
 SSH_MAX_RETRIES = 3               # 单次调用最大重试次数
 SSH_BACKOFF_BASE = 2              # 指数退避基数(秒)
 SSH_CIRCUIT_THRESHOLD = 10        # 连续失败N次后触发熔断
 SSH_CIRCUIT_COOLDOWN = 60         # 熔断冷却时间(秒)
+SSH_CIRCUIT_COOLDOWN_MAX = 1800   # 熔断冷却上限(秒)
+
+# SSH 失败分类 → 面板中文提示。面板只展示这里的常量文案，不回显原始异常文本
+SSH_ERROR_HINTS = {
+    "banner_missing": "远端 SSH 无响应（端口映射或授权已变更）",
+    "auth_failed": "认证被拒（访问权限可能已收回）",
+    "timeout": "连接超时（网络或代理不通）",
+    "refused": "连接被拒绝（端口未监听）",
+    "network": "网络不可达（DNS/路由异常）",
+    "unknown": "未知错误",
+}
+
+
+def classify_ssh_error(msg):
+    """把 SSH 异常文本归类为 SSH_ERROR_HINTS 的键，供面板展示"""
+    text = str(msg or "").lower()
+    if ("authentication failed" in text or "permission denied" in text
+            or "bad authentication type" in text):
+        return "auth_failed"
+    if ("error reading ssh protocol banner" in text or "banner exchange" in text
+            or "connection closed by remote host" in text
+            or "no existing session" in text):
+        return "banner_missing"
+    if "connection refused" in text:
+        return "refused"
+    if "timed out" in text or "timeouterror" in text or "timeout" in text:
+        return "timeout"
+    if ("getaddrinfo" in text or "no route to host" in text
+            or "network is unreachable" in text
+            or "name or service not known" in text):
+        return "network"
+    return "unknown"
+
+
+def failure_cooldown(failures):
+    """熔断冷却时长：连续失败每满 10 次翻倍，封顶 SSH_CIRCUIT_COOLDOWN_MAX"""
+    if failures < SSH_CIRCUIT_THRESHOLD:
+        return SSH_CIRCUIT_COOLDOWN
+    step = failures // SSH_CIRCUIT_THRESHOLD
+    if step > 10:
+        return SSH_CIRCUIT_COOLDOWN_MAX
+    return min(SSH_CIRCUIT_COOLDOWN_MAX, SSH_CIRCUIT_COOLDOWN * (2 ** (step - 1)))
 
 # 告警回调（由 monitor.py 注入 send_alert，避免循环依赖）
 _alert_hook = None
@@ -145,6 +190,9 @@ def get_ssh_client():
                 ssh_state["consecutive_failures"] = 0
                 ssh_state["last_success"] = time.time()
                 ssh_state["last_error"] = ""
+                ssh_state["last_error_kind"] = ""
+                ssh_state["last_error_hint"] = ""
+                ssh_state["cooldown_seconds"] = 0
                 print(f"[SSH] 连接成功 {SSH_HOST}:{SSH_PORT}", flush=True)
                 return client
             except Exception as e:
@@ -159,14 +207,19 @@ def get_ssh_client():
         ssh_state["last_failure"] = time.time()
         ssh_state["last_error"] = str(last_err)[:200]
         ssh_state["status"] = "disconnected"
+        # 错误分类：只记录分类键 + 中文提示，面板不回显原始异常
+        ssh_state["last_error_kind"] = classify_ssh_error(last_err)
+        ssh_state["last_error_hint"] = SSH_ERROR_HINTS[ssh_state["last_error_kind"]]
 
-        # 触发熔断器
+        # 触发熔断器（冷却时长随连续失败次数指数增长）
         if ssh_state["consecutive_failures"] >= SSH_CIRCUIT_THRESHOLD:
+            cooldown = failure_cooldown(ssh_state["consecutive_failures"])
             ssh_state["status"] = "circuit_open"
-            ssh_state["circuit_open_until"] = time.time() + SSH_CIRCUIT_COOLDOWN
-            print(f"[SSH] ⚠️ 熔断器打开！连续{ssh_state['consecutive_failures']}次失败，暂停{SSH_CIRCUIT_COOLDOWN}s", flush=True)
+            ssh_state["cooldown_seconds"] = cooldown
+            ssh_state["circuit_open_until"] = time.time() + cooldown
+            print(f"[SSH] ⚠️ 熔断器打开！连续{ssh_state['consecutive_failures']}次失败（{ssh_state['last_error_hint']}），暂停{cooldown}s", flush=True)
             if _alert_hook:
-                _alert_hook(f"SSH 连接失败 {ssh_state['consecutive_failures']} 次，熔断 {SSH_CIRCUIT_COOLDOWN}s。最后错误: {last_err}")
+                _alert_hook(f"SSH 连接失败 {ssh_state['consecutive_failures']} 次（{ssh_state['last_error_hint']}），熔断 {cooldown}s。最后错误: {last_err}")
 
         raise ConnectionError(f"SSH 连接失败({SSH_MAX_RETRIES}次重试): {last_err}")
 
