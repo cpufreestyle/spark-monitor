@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-11-14（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）· 工作树：干净（至此全部已提交）
+> 交接日期：2026-11-14（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）→ `f4d3650`（DGX 只读自检脚本）→ `bd71831`（远端不可达降级：错误分类 + 指数熔断冷却）· 工作树：干净（至此全部已提交）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -21,10 +21,13 @@
 | `df48bd2` | 10-16 | **feat: 模型用量/成本统计** — 复刻 LiteLLM/OpenRouter/new-api 类网关的分析能力：后台采集循环追加请求 LiteLLM `/global/activity` 与 `/spend/logs`；`_aggregate_usage()` 纯函数做双形状归一（spend/logs 逐条 + global/activity 聚合，按模型别名归并）；`GET /api/usage` 返回按模型的请求数/Token/成本；`SPARK_LITELLM_TRACK_USAGE=1` 时 `sync_litellm_config` 写入 `database_url` 开启 LiteLLM sqlite 跟踪。面板「模型用量」卡片用 DOM API 构建（零 XSS 面），LiteLLM 未开库时给出开启指引。`TestAggregateUsage` 7 用例（空形状/缺字段/别名归并），测试 121/121 |
 | `45511dc` | 10-16 | **feat: Liquid Glass 视觉刷新** — 移植 livewiki-web 的 Apple 玻璃材质体系到 `templates/dashboard.html`（纯 CSS，无新依赖）：材质令牌分层（nav 强 `saturate(180%) blur(20px)` / card 弱 `saturate(160%) blur(16px)`，不透明度 0.86/0.55 分级）；header 与 .card 换材质 + `--specular` inset 顶部高光；.card hover 弹簧上浮（`--ease-spring`）；body 深空渐变 + 四团彩色极光作为玻璃可折射底层（深色背景下 backdrop-filter 没有可模糊素材就没有视觉签名）；`prefers-reduced-motion` 全局关动效。同 commit 修正补丁引入的重复 `box-shadow`/`transition` 声明（后来者覆盖使高光与弹簧过渡不生效）与 .card:hover 尾部无效 CSS 残留。品牌绿 accent 未动。headless Chrome 截图验证材质生效，测试 121/121 |
 | `b570416` | 11-14 | **feat: 致敬特别版** — 应用户要求制作的中立致意视觉版（仅视觉层，未触及任何 API 或业务逻辑）：`templates/dashboard.html` 13 处改动（`data-theme="tribute"` 默认主题、黑金 token 独立分层、header 与 .card 换黑金材质 + hover 弹簧、body 深空渐变、`prefers-reduced-motion` 关动效、致敬横幅 `role="note"`、右上角「✨ 致敬特别版」切换按钮、localStorage `spark_theme` 记忆 + `<title>` 后内联 bootstrap 脚本防闪灼）；`scripts/make_tribute_icon.py` 可复现黑金波形图标（纯黑底 BG_TOP(13,11,9)→(0,0,0)、芯片 rect 0.235/0.265/0.765/0.735、波形占高 76%、BAR_HEIGHTS=[0.30,0.52,0.72,1.00,0.70,0.44,0.24]、径向柔光），产物 `assets/icon_1024_tribute.png` + `assets/SparkMonitorTribute.iconset/` + `assets/SparkMonitorTribute.icns`；`scripts/make_desktop_shortcut.sh` 参数化 `APP_NAME`/`ICNS`/`BUNDLE_ID`/`LAUNCH_LABEL`，标准版与特别版共用一份脚本。桌面产物 `~/Desktop/Spark Monitor 特别版.app`（bundle id `com.user.spark-monitor.tribute.desktop`，`codesign --verify` 通过）。文案只陈述可验证事实（NVIDIA 创始人兼 CEO、把 GPU 计算带进 AI 时代），不涉及任何人事评价。headless Chrome 1440×3200 全页截图确认渲染正常，测试 121/121 |
+| `2a29a07` | 11-14 | docs: HANDOFF 记录致敬特别版（黑金主题 + 黑金图标 + 桌面 .app） |
+| `f4d3650` | 11-14 | **chore: DGX 只读自检脚本** `scripts/dgx_selfcheck.sh` — 供远端侧排查 SSH banner 缺失（sshd 状态 / 监听端口 / NAT 映射 / 防火墙），纯只读、无副作用 |
+| `bd71831` | 11-14 | **feat: 远端不可达降级** — SSH 失败错误分类 + 指数熔断冷却 + 面板中文状态提示（详见 §7.7） |
 
 ## 2. 测试状态
 
-`121/121` passed at HEAD（`b570416`：105 基线（af9c7c3 时点）+ TestMetricHistory 9 用例 + TestAggregateUsage 7 用例；`b570416` 为纯视觉层提交，测试基线不变）。运行：
+`149/149` passed at HEAD（`bd71831`：121 基线（致敬特别版时点）+ TestClassifySshError 17 用例（14 组分类 + 空串/非字符串 + 提示表覆盖性）+ TestFailureCooldown 11 用例（10 组冷却曲线 + 单调性/封顶））。运行：
 
     cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
 
@@ -111,6 +114,25 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 |--------|--------|--------|
 | `TestStopOtherModelsOnHost` | 4 | docker ps 命令字符串钉死单花括号 / 停其他模型运行中容器 / 跨主机模型不误停 / 停目标自身其他后端 |
 | `TestDashboardFallback` | 2 | 降级页四段完整 / mock `open` 抛错走 except 分支并整页降级 |
+
+### 7.7 SSH 不可达降级（`bd71831`）
+
+背景：远端 DGX 长期无 SSH banner 响应，旧实现每 3 秒无差别重试、日志狂刷，面板只显示一句笼统的「SSH 断开」，无法区分网络 / 端口 / 授权问题。
+
+| 改动点 | 说明 |
+|--------|------|
+| `ssh_utils.py` 状态键 | `ssh_state` 新增 `last_error_kind` / `last_error_hint` / `cooldown_seconds` |
+| `SSH_ERROR_HINTS` | 6 类中文提示：`banner_missing`（远端 SSH 无响应，端口映射或授权已变更）/ `auth_failed`（认证被拒，访问权限可能已收回）/ `timeout` / `refused` / `network` / `unknown`；只存本地常量，**面板不回显原始异常串** |
+| `classify_ssh_error(msg)` | 纯函数，判定顺序 auth → banner → refused → timeout → network → unknown；banner 关键字含 `error reading ssh protocol banner` / `banner exchange` / `connection closed by remote host` / `no existing session` |
+| `failure_cooldown(failures)` | 纯函数，60s 起步，每满 10 次失败翻倍，封顶 `SSH_CIRCUIT_COOLDOWN_MAX=1800`；实测曲线 `(0,5,9,10,20,30,40,50,60,200)` → `[60,60,60,60,120,240,480,960,1800,1800]` |
+| `monitor.py` `/api/status` | ssh 子对象追加 3 键 `last_error_kind` / `hint` / `cooldown_seconds`（`.get` 兜底，旧状态对象不报错） |
+| `templates/dashboard.html` | 徽章文案累加「(N次)」+「· 冷却 Ns」（仅熔断态）+「· 中文提示」；原始异常改挂 `title` |
+| 未改动 | 熔断前置检查与半开语义、所有启停/连接逻辑；**未绕过认证** |
+
+| 测试类 | 用例数 | 覆盖点 |
+|--------|--------|--------|
+| `TestClassifySshError` | 17 | 14 组分类关键字 / 空串与非字符串→unknown / 提示表覆盖全部 kind |
+| `TestFailureCooldown` | 11 | 10 组冷却曲线 / 单调不减 + 封顶 1800 |
 
 ## 8. 桌面快捷方式与图标（`4513393` / `ea28aaf` / `b570416`）
 
