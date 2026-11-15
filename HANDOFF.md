@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-11-14（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）→ `f4d3650`（DGX 只读自检脚本）→ `bd71831`（远端不可达降级：错误分类 + 指数熔断冷却）· 工作树：干净（至此全部已提交）
+> 交接日期：2026-11-14（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）→ `f4d3650`（DGX 只读自检脚本）→ `bd71831`（远端不可达降级：错误分类 + 指数熔断冷却）→ `4509768`（致敬图标 v3：金环 + 金属反光 + 波形放大）→ `3f5c6f8`（致敬宣传视频：本地克隆配音 + 8 分镜 + 字幕烧录）· 工作树：干净（至此全部已提交）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -24,6 +24,8 @@
 | `2a29a07` | 11-14 | docs: HANDOFF 记录致敬特别版（黑金主题 + 黑金图标 + 桌面 .app） |
 | `f4d3650` | 11-14 | **chore: DGX 只读自检脚本** `scripts/dgx_selfcheck.sh` — 供远端侧排查 SSH banner 缺失（sshd 状态 / 监听端口 / NAT 映射 / 防火墙），纯只读、无副作用 |
 | `bd71831` | 11-14 | **feat: 远端不可达降级** — SSH 失败错误分类 + 指数熔断冷却 + 面板中文状态提示（详见 §7.7） |
+| `4509768` | 11-15 | **feat: 致敬图标 v3** — 芯片外细金环（上下两段圆弧、左右留缺口避开引脚）+ 左上斜向金属反光 + 波形再放大一档（`max_h` 0.76→0.80）；修 `soft_glow()` 方形光斑 bug（`Image.radial_gradient` 的 255 落在四角、边中点仅 ~74，幂衰减后矩形边界残留 alpha≈59）；`make_desktop_shortcut.sh` 补覆写 `Resources/applet.icns`（osacompile applet 的图标优先级坑）。详见 §8.5 |
+| `3f5c6f8` | 11-15 | **feat: 致敬宣传视频** — 74.6s / 1920×1080 / 30fps，本地 CosyVoice 克隆配音 12 句 + headless Chrome 8 分镜 + ffmpeg 合成与字幕烧录，产物入库 `docs/video/`。详见 §11 |
 
 ## 2. 测试状态
 
@@ -184,6 +186,20 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 - **测试**：`.venv/bin/python3 -m pytest test_monitor.py -q` → **121 passed**（0.14s）
 - **SSH 现象**：DGX 主机 SSH 日志刷 `Error reading SSH protocol banner` / `No existing session`，期间曾短暂 ESTABLISHED 到 `c-73-237-141-115.hsd1.ga.comcast.net:1919` 后又断 → 远端不稳定，与 P3（DGX 不可达，已由用户取消）一致，不影响 HTTP 面板
 
+### 8.5 致敬图标 v3（已提交 `4509768`，2026-11-15）
+
+用户要求「特别版本做个特别的图标」。在 v2 黑金波形基础上只加三处差异，保证 Dock 里一望可辨，同时不破坏「全黑 + 金波形」的既定方向：
+
+- **致敬金环**：芯片外一圈细金环，用两段 `ImageDraw.arc`（20°→160°、200°→340°）画上下弧，左右留缺口正好避开四枚金色引脚——奖章/加冕意象
+- **金属反光**：左上 45° 斜向多边形（`(255,248,226,24)`）大半径高斯模糊，再乘 squircle mask 裁剪
+- **波形放大**：`max_h` 0.76 → 0.80；`BAR_HEIGHTS` → `[0.32, 0.55, 0.76, 1.00, 0.74, 0.46, 0.26]`；引脚缩到 0.042×0.030 且 alpha 95→135，避免小尺寸下发灰
+
+**顺带修掉的真 bug（视觉可见）**：`soft_glow()` 原先直接对 `Image.radial_gradient("L")` 做幂衰减。该渐变的 255 落在**四角**而不是边中点，边中点只有 ~74，于是矩形边界残留 `alpha ≈ 59`，黑底上表现为右上状态灯周围一块**可见的方形光斑**（v2 即存在，1024 母图上肉眼可辨）。修法：先把灰度值按 `sqrt(2)` 拉伸（`min(255, int(v*1.4143))`）使边中点归零，alpha 在边界精确收敛到 0。1024 / 512 / 256 / 128 / 64 / 32 逐档目视确认无接缝。
+
+**另一个坑（已在脚本里固化）**：`osacompile` 产出的 applet 包内自带 `Contents/Resources/applet.icns`（脚本型 app 的通用图标），新版 macOS LaunchServices 会优先读它 —— 只改 `CFBundleIconFile` 指对也会显示成通用图标。`make_desktop_shortcut.sh` 现在把自定义 icns **同时覆写** `applet.icns` 与 `$ICNS_BASENAME`。
+
+桌面 `~/Desktop/Spark Monitor 特别版.app` 已用新 icns 重打包：`codesign --verify --verbose` → `valid on disk` + `satisfies its Designated Requirement`；包内 `SparkMonitorTribute.icns` 与仓库 `shasum` 一致（`97111a0b…`）。
+
 ## 9. 收尾：已提交（`ea28aaf` + `c994eb8`）
 
 `assets/SparkMonitor.icns`、`assets/SparkMonitor.iconset/`、`HANDOFF.md` 已随 `ea28aaf`（2026-10-01）入库（本文档自身在其后的维护提交中入库）。截至 `c994eb8`（2026-10-02）：P1/P2 修复与回归测试、母图 `assets/icon_1024.png` 已入库，`.video_agent/` 已入 `.gitignore`，工作树干净。提交在 Codex 会话内执行，未被 Mimosa 门禁拦截（该门禁只拦 ZCode 会话内的 Bash）。`refactoring-handoff_2026-09-24.md` 已随 `d70aacf` 入库保留。2026-10-02 清理：删除已完成使命的一次性文件 7 个（7 月会话笔记 ×2、SGLang conda 安装指南与脚本 ×2/×1、`poll_and_download_dsv4_0731` 下载轮询脚本 ×2，详见对应 commit），git 历史可找回。
@@ -191,3 +207,26 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 ## 10. 回滚
 
 各 commit 独立，可单独 `git revert`。整体撤销多主机：`git revert d621f07`（注意 `f45a327` 依赖其代码，需一并处理）。
+
+## 11. 致敬宣传视频（`3f5c6f8`，2026-11-15）
+
+用户要求「用我的声音做个致敬的视频，介绍下这个软件，发到我的 b 站」。产物与全部中间脚本已入库 `docs/video/`：
+
+| 文件 | 作用 |
+|------|------|
+| `SparkMonitor-tribute.mp4` | 成片 74.6s / 1920×1080 / 30fps / h264+aac 48k mono / 9.9MB |
+| `BRIEF.md` | 口播稿、逐句脚本、分镜表（含「数值为演示示意」声明） |
+| `script.json` | 12 句口播文本（供配音与字幕共用） |
+| `render_voice.sh` | 本地 CosyVoice 克隆配音流程 |
+| `scenes.html` | 8 个分镜静态页（headless Chrome 截帧） |
+| `build_video.py` | 音轨拼接 + 帧序列 → 无声成片 |
+| `make_subs.py` / `subs.ass` / `subs.srt` | 句级时间轴字幕 |
+| `make_sub_pngs.py` / `burn_subs2.py` | 字幕条带预渲染 + 烧录 |
+
+**本机 ffmpeg 的硬约束**：Homebrew 的 ffmpeg 9.0.2 是精简构建，`buildconf` 里没有 `--enable-libass` / `--enable-freetype` / fontconfig / harfbuzz / fribidi → `ass`、`subtitles` 滤镜**不存在**（`ffmpeg -h filter=ass` 返回 0 具有欺骗性，对未知滤镜同样返回 0，必须用真实渲染验证）。因此走 Pillow 预渲染 1920×240 透明字幕条带 + `overlay` 叠层。
+
+**烧录两次踩坑（都已修）**：
+1. `-loop 1` 是**无限输入**，filter graph 永不收尾 → 输出时长发散、第一次跑了 16 分钟没有任何结束迹象。必须显式 `-t 74.60`。
+2. 全屏 12 层 overlay 单帧代价过高 → 先 `crop` 出底部 240px 条带、只在条带上叠 12 层、再 `vstack` 回 1080p，像素量降到 1/4.5，2 分钟内出片且接缝无痕。
+
+**内容边界**：声音为本地克隆（参考录音内含本人授权声明），非系统 TTS、无云端调用；分镜里的数值是演示示意而非线上实测（`scenes.html` 顶部已注明）；文案只陈述可验证事实（NVIDIA 创始人兼 CEO、把 GPU 计算带进 AI 时代），不涉及任何人事评价。
