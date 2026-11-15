@@ -75,6 +75,9 @@ osacompile -o "$BUILD/$APP_NAME.app" "$BUILD/main.applescript"
 
 # 3) 图标 + Info.plist (关闭启动屏, 指定 icon)
 cp "$ICNS" "$BUILD/$APP_NAME.app/Contents/Resources/$ICNS_BASENAME"
+# osacompile applet 的坑: 新版 macOS LaunchServices 优先读 Resources/applet.icns
+# (脚本型 app 通用图标)，CFBundleIconFile 指对也会显示成通用图标 → 必须一并覆写
+cp "$ICNS" "$BUILD/$APP_NAME.app/Contents/Resources/applet.icns"
 PLIST="$BUILD/$APP_NAME.app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile $ICNS_BASENAME" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $BUNDLE_ID" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$PLIST"

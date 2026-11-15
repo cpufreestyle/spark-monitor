@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-make_tribute_icon.py — 生成 Spark Monitor 致敬特别版图标（黑金主题）
+make_tribute_icon.py — 生成 Spark Monitor 致敬特别版图标（黑金主题 · v3 特别版）
 
 设计说明（中立致意，纯视觉层，与标准版 v4 同构图、仅换黑金配色）:
   - squircle 圆角 22.37%（与标准版一致，保证桌面上两个图标并排协调）
@@ -50,7 +50,9 @@ CHIP_TOP = (22, 18, 11)      # 芯片顶
 CHIP_BOTTOM = (5, 5, 7)      # 芯片底
 
 # 7 柱波形高度（相对 max_h），中柱最高
-BAR_HEIGHTS = [0.30, 0.52, 0.72, 1.00, 0.70, 0.44, 0.24]
+# v3 特别版：在 v2 基础上加「芯片外细金环（左右留缺口避开引脚）」
+# +「左上斜向金属反光」+ 波形再放大一档，让它一望即知是特别版
+BAR_HEIGHTS = [0.32, 0.55, 0.76, 1.00, 0.74, 0.46, 0.26]
 
 
 def fx(v):
@@ -72,9 +74,15 @@ def vgrad(w, h, top, bottom):
 
 
 def soft_glow(size, color, peak_alpha, power=2.0):
-    """椭圆径向柔光: radial_gradient 非均匀 resize 成椭圆 + 幂衰减"""
+    """椭圆径向柔光: radial_gradient 非均匀 resize 成椭圆 + 幂衰减
+
+    注意: Image.radial_gradient 的 255 在四角、不在边中点；
+    直接幂衰减会让矩形边界残留 ~50 的 alpha，黑底上呈现可见方形光斑。
+    这里先把值按 sqrt(2) 拉伸，使边中点也到 255，alpha 在边界归零。
+    """
     g = Image.radial_gradient("L")  # 中心 0 -> 边缘 255
     g = g.resize(size, Image.BICUBIC)
+    g = g.point(lambda v: min(255, int(v * 1.4143)))
     alpha = g.point(lambda v: int(peak_alpha * (1.0 - v / 255.0) ** power))
     layer = Image.new("RGBA", size, color + (0,))
     layer.putalpha(alpha)  # 新层无内部 alpha, putalpha 安全
@@ -135,6 +143,15 @@ def build_master():
         lay = lay.filter(ImageFilter.GaussianBlur(fx(0.05)))
         img = Image.alpha_composite(img, lay)
 
+    # 2b) v3 致敬金环：芯片外一圈细金环，左右各留缺口（避开引脚），奖章/加冕意象
+    halo = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    hd = ImageDraw.Draw(halo)
+    hb = [fx(0.150), fx(0.180), fx(0.850), fx(0.820)]
+    for a0, a1 in ((20, 160), (200, 340)):  # 下弧 + 上弧，左右留空
+        hd.arc(hb, a0, a1, fill=GOLD_LINE + (92,), width=fx(0.0050))
+    halo = halo.filter(ImageFilter.GaussianBlur(fx(0.0014)))
+    img = Image.alpha_composite(img, halo)
+
     # 3) GPU 芯片（放大到图标 53% 宽，近黑填充 + 金色描边）
     cx0, cy0, cx1, cy1 = 0.235, 0.265, 0.765, 0.735
     cw, ch = cx1 - cx0, cy1 - cy0
@@ -152,7 +169,7 @@ def build_master():
     inner_w = cw - 2 * pad_x
     slot = inner_w / 7.0
     bw = slot * 0.64
-    max_h = ch * 0.76
+    max_h = ch * 0.80
     base_y = cy0 + ch * 0.12 + max_h / 2.0  # 波组统一垂直中心
     bw_px = int(bw * W)
 
@@ -175,8 +192,8 @@ def build_master():
     # 5) 左右金色引脚
     for side in (-1, 1):
         for fy in (cy0 + ch * 0.32, cy0 + ch * 0.68):
-            pw, ph = fx(0.05), fx(0.038)
-            pin = Image.new("RGBA", (pw, ph), GOLD + (95,))
+            pw, ph = fx(0.042), fx(0.030)
+            pin = Image.new("RGBA", (pw, ph), GOLD + (135,))
             pin.putalpha(ImageChops.multiply(
                 pin.split()[3], rounded_mask((pw, ph), ph // 2)))
             img = at(img, pin, 0.5 + side * (cw / 2 + 0.048), fy)
@@ -203,6 +220,14 @@ def build_master():
         outline=GOLD_LINE + (70,), width=fx(0.005))
     rim.putalpha(ImageChops.multiply(rim.split()[3], sq))
     img = Image.alpha_composite(img, rim)
+
+    # 10) v3 左上斜向金属反光（很淡，只提质感，不改「全黑」基调）
+    sheen = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(sheen).polygon(
+        [(0, 0), (fx(0.72), 0), (0, fx(0.72))], fill=(255, 248, 226, 24))
+    sheen = sheen.filter(ImageFilter.GaussianBlur(fx(0.10)))
+    sheen.putalpha(ImageChops.multiply(sheen.split()[3], sq))
+    img = Image.alpha_composite(img, sheen)
 
     return img.resize((SIDE, SIDE), Image.LANCZOS)
 
