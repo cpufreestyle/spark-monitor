@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spark-monitor"
+version = "2.3.0"
+description = "GPU inference server monitoring and model management platform"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "MichaelQiu" }]
+dependencies = [
+    "paramiko>=3.0.0",
+    "requests>=2.28.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0.0"]
+
+[project.scripts]
+spark-monitor = "monitor:main"
+spark-engine-switcher = "engine_switcher:main"
+
+# 项目是「仓库即运行时」的形态：templates/、config/ 与 .env 都相对仓库根目录解析。
+# 安装只提供命令行入口，不搬运这些运行时文件。
+[tool.setuptools]
+py-modules = ["monitor", "engine_switcher", "ssh_utils", "model_config"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+addopts = "-q"
