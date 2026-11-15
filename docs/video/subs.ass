@@ -1,0 +1,27 @@
+[Script Info]
+; Spark Monitor 致敬特别版 — 中文字幕
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Main,PingFang SC,46,&H00FFFFFF,&H000000FF,&H00100A04,&H96000000,0,0,0,0,100,100,1.5,0,1,2.8,1.8,2,120,120,64,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:03.44,Main,,0,0,0,,{\fad(180,180)}你好，我是 Spark Monitor 的开发者。
+Dialogue: 0,0:00:03.69,0:00:09.29,Main,,0,0,0,,{\fad(180,180)}这是一款 GPU 推理服务器的监控与管理平台。
+Dialogue: 0,0:00:09.54,0:00:17.58,Main,,0,0,0,,{\fad(180,180)}致敬 黄仁勋，英伟达创始人兼首席执行官，\N把 GPU 计算带进 AI 时代的人。
+Dialogue: 0,0:00:17.83,0:00:29.23,Main,,0,0,0,,{\fad(180,180)}Spark Monitor 支持 vLLM、SGLang、\Nllama.cpp 和 ds4 四种推理后端。
+Dialogue: 0,0:00:29.48,0:00:34.04,Main,,0,0,0,,{\fad(180,180)}多主机 SSH 编排，远程容器一键启停。
+Dialogue: 0,0:00:34.29,0:00:37.69,Main,,0,0,0,,{\fad(180,180)}每三秒采集一次 GPU 状态。
+Dialogue: 0,0:00:37.94,0:00:42.66,Main,,0,0,0,,{\fad(180,180)}指标历史与趋势图，让每一次波动都看得见。
+Dialogue: 0,0:00:42.91,0:00:48.87,Main,,0,0,0,,{\fad(180,180)}模型用量与成本统计，Token 与花费一目了然。
+Dialogue: 0,0:00:49.12,0:00:55.68,Main,,0,0,0,,{\fad(180,180)}面板采用 Liquid Glass 玻璃质感，黑金主题致敬经典。
+Dialogue: 0,0:00:55.93,0:01:00.93,Main,,0,0,0,,{\fad(180,180)}一百四十九项自动化测试，\N保证每一次操作安全可靠。
+Dialogue: 0,0:01:01.18,0:01:06.90,Main,,0,0,0,,{\fad(180,180)}桌面应用一键启动，监控就在身边。
+Dialogue: 0,0:01:07.15,0:01:11.83,Main,,0,0,0,,{\fad(180,180)}愿希望与你同行，好运常伴。

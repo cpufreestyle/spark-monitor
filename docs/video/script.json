@@ -1,0 +1,19 @@
+{
+  "_note": "Spark Monitor 致敬特别版宣传片口播稿。全部本地生成：CosyVoice3 zero-shot 克隆，参考音频为本人录音。致敬对象以中立致意表述，不涉及任何人事评价。",
+  "voice_ref": "/tmp/spark_video/voice_ref.wav",
+  "reference_text": "春天的花開得很慢,秋天的葉子落得很快,時間就這樣一點一點的過去了,我做過很多小工具,有的確一直留在電腦裡",
+  "lines": [
+    { "id": "s01", "scene": 1, "text": "你好，我是 Spark Monitor 的开发者。" },
+    { "id": "s02", "scene": 1, "text": "这是一款 GPU 推理服务器的监控与管理平台。" },
+    { "id": "s03", "scene": 2, "text": "致敬 黄仁勋，英伟达创始人兼首席执行官，把 GPU 计算带进 AI 时代的人。" },
+    { "id": "s04", "scene": 3, "text": "Spark Monitor 支持 vLLM、SGLang、llama.cpp 和 ds4 四种推理后端。" },
+    { "id": "s05", "scene": 4, "text": "多主机 SSH 编排，远程容器一键启停。" },
+    { "id": "s06", "scene": 4, "text": "每三秒采集一次 GPU 状态。" },
+    { "id": "s07", "scene": 5, "text": "指标历史与趋势图，让每一次波动都看得见。" },
+    { "id": "s08", "scene": 5, "text": "模型用量与成本统计，Token 与花费一目了然。" },
+    { "id": "s09", "scene": 6, "text": "面板采用 Liquid Glass 玻璃质感，黑金主题致敬经典。" },
+    { "id": "s10", "scene": 7, "text": "一百四十九项自动化测试，保证每一次操作安全可靠。" },
+    { "id": "s11", "scene": 7, "text": "桌面应用一键启动，监控就在身边。" },
+    { "id": "s12", "scene": 8, "text": "愿希望与你同行，好运常伴。" }
+  ]
+}
