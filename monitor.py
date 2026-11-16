@@ -409,7 +409,7 @@ find "$BASE" -maxdepth 3 -name "*.gguf" -type f 2>/dev/null | while read gf; do
     echo "$rel|$size|gguf"
 done
 echo "===API_CHECK==="
-for port in 8000 8001 8002 8003 8004 8005 8006 8010 8011 8012 8013 8014 8015 8080 8081 8082 8083 8084 8085 8090 8091 8092 8110 8111 8112 8113 8114 8115 8200 8201 8202; do
+for port in 8000 8001 8002 8003 8004 8005 8006 8010 8011 8012 8013 8014 8015 8080 8081 8082 8083 8084 8085 8090 8091 8092 8110 8111 8112 8113 8114 8115 8200 8201 8202 9000 9001 9010; do
     resp=$(curl -s -m 2 http://localhost:$port/v1/models 2>/dev/null)
     if echo "$resp" | grep -q '"id"'; then
         echo "PORT=$port RESP=$resp"

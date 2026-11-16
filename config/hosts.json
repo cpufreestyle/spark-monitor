@@ -3,10 +3,10 @@
   "hosts": [
     {
       "id": "spark",
-      "name": "NVIDIA DGX Spark 121G",
+      "name": "NVIDIA DGX Spark GB10 · spark-a44d",
       "primary": true,
       "gpu": "nvidia",
-      "models_dir": "/home/nvdspk01/models",
+      "models_dir": "/home/Developer/spark/models",
       "credential_env": "SPARK_SSH",
       "enabled": true
     },
