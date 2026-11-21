@@ -3,94 +3,33 @@
   "path_note": "model_path 是 Docker 容器内路径（挂载 -v /home/nvdspk01/models:/models），主机实际路径为 /home/nvdspk01/models/...",
   "models": [
     {
-      "id": "qwen36-27b",
-      "name": "Qwen3.6-27B (NVFP4 稠密)",
-      "description": "27B 稠密模型，NVFP4 量化后约 13.5GB，显存占用 ~50-60GB。速度快，适合日常对话。",
-      "model_path": "/models/nvidia__Qwen3.6-27B-NVFP4",
-      "huggingface_repo": "nvidia/Qwen3.6-27B-NVFP4",
-      "default_backend": "vllm",
-      "incompatible_backends": {
-        "sglang": "NVFP4 量化格式与 SGLang 不兼容"
-      },
-      "backends": {
-        "vllm": {
-          "image": "vllm/vllm-openai:latest",
-          "container_name": "qwen36-27b",
-          "port": 8001,
-          "launch_cmd": "docker run -d --name qwen36-27b --gpus all --network host -v /home/nvdspk01/models:/models vllm/vllm-openai:latest --model /models/nvidia__Qwen3.6-27B-NVFP4 --host 0.0.0.0 --port 8001 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.55",
-          "stop_cmd": "docker stop -t 2 qwen36-27b 2>/dev/null; docker rm -f qwen36-27b 2>/dev/null; true",
-          "status_cmd": "docker ps --filter name=qwen36-27b --format '{{.Names}}' 2>/dev/null | grep -q qwen36-27b && curl -s --max-time 3 http://localhost:8001/health 2>/dev/null | grep -q OK && echo running || echo stopped"
-        }
-      }
-    },
-    {
-      "id": "qwen3-8b",
-      "name": "Qwen3-8B",
-      "description": "自动发现 · qwen3 · 16G",
-      "model_path": "/models/Qwen3-8B",
+      "id": "qwen3-8-27b",
+      "name": "Qwen3.8-27B",
+      "description": "自动发现 · qwen3_5 · 52G",
+      "model_path": "/models/Qwen3.8-27B",
       "huggingface_repo": "",
+      "host": "spark",
       "default_backend": "vllm",
       "backends": {
         "vllm": {
           "image": "vllm/vllm-openai:latest",
-          "container_name": "qwen3-8b",
+          "container_name": "qwen3-8-27b",
           "port": 8010,
-          "launch_cmd": "docker run -d --name qwen3-8b --gpus all --network host -v /home/nvdspk01/models:/models vllm/vllm-openai:latest --model /models/Qwen3-8B --host 0.0.0.0 --port 8010 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.45",
-          "stop_cmd": "docker stop -t 2 qwen3-8b 2>/dev/null; docker rm -f qwen3-8b 2>/dev/null; true",
-          "status_cmd": "docker ps --filter name=qwen3-8b --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8b && curl -s --max-time 3 http://localhost:8010/health 2>/dev/null | grep -q OK && echo running || echo stopped"
+          "launch_cmd": "docker run -d --name qwen3-8-27b --gpus all --network host -v /home/Developer/spark/models:/models vllm/vllm-openai:latest --model /models/Qwen3.8-27B --host 0.0.0.0 --port 8010 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.55",
+          "stop_cmd": "docker stop -t 2 qwen3-8-27b 2>/dev/null; docker rm -f qwen3-8-27b 2>/dev/null; true",
+          "status_cmd": "docker ps --filter name=qwen3-8-27b --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8-27b && curl -s --max-time 3 http://localhost:8010/health 2>/dev/null | grep -q OK && echo running || echo stopped"
         },
         "sglang": {
           "image": "lmsysorg/sglang:latest",
-          "container_name": "qwen3-8b-sglang",
-          "port": 8012,
-          "launch_cmd": "docker run -d --name qwen3-8b-sglang --gpus all -p 8012:8000 -v /home/nvdspk01/models:/models lmsysorg/sglang:latest python3 -m sglang.launch_server --model-path /models/Qwen3-8B --host 0.0.0.0 --port 8000 --trust-remote-code --context-length 32768 --mem-fraction-static 0.70",
-          "stop_cmd": "docker stop -t 2 qwen3-8b-sglang 2>/dev/null; docker rm -f qwen3-8b-sglang 2>/dev/null; true",
-          "status_cmd": "docker ps --filter name=qwen3-8b-sglang --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8b-sglang && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8012/health 2>/dev/null) = 200 ] && echo running || echo stopped"
-        }
-      }
-    },
-    {
-      "id": "deepseek-v4-flash-ds4",
-      "name": "DeepSeek-V4-Flash (DwarfStar q2)",
-      "description": "ds4专用引擎 · q2-imatrix · 81G · 22.6t/s · ctx49k",
-      "model_path": "/home/nvdspk01/ds4/gguf/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix.gguf",
-      "huggingface_repo": "antirez/deepseek-v4-gguf",
-      "default_backend": "ds4",
-      "incompatible_backends": {
-        "vllm": "ds4专用GGUF格式",
-        "sglang": "ds4专用GGUF格式",
-        "llamacpp": "ds4专用GGUF格式"
-      },
-      "backends": {
-        "ds4": {
-          "port": 8200,
-          "launch_cmd": "/home/nvdspk01/ds4/ds4-server -m /home/nvdspk01/ds4/gguf/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix.gguf --host 0.0.0.0 --port 8200 --ctx 49152 --kv-disk-dir /tmp/ds4-kv --kv-disk-space-mb 8192",
-          "stop_cmd": "pkill -f 'ds4-server.*--port 8200' 2>/dev/null; true",
-          "status_cmd": "curl -s --max-time 3 http://localhost:8200/v1/models 2>/dev/null | grep -q deepseek && echo running || echo stopped"
-        }
-      }
-    },
-    {
-      "id": "deepseek-v4-flash-0731-gguf",
-      "name": "DeepSeek-V4-Flash-0731 (IQ3_XXS)",
-      "description": "7月31日最新版 · gguf · 98G",
-      "model_path": "/models/DeepSeek-V4-Flash-0731-GGUF/UD-IQ3_XXS/DeepSeek-V4-Flash-0731-UD-IQ3_XXS-00001-of-00004.gguf",
-      "huggingface_repo": "unsloth/DeepSeek-V4-Flash-0731-GGUF",
-      "default_backend": "llamacpp",
-      "incompatible_backends": {
-        "vllm": "GGUF 格式仅支持 llama.cpp 后端",
-        "sglang": "GGUF 格式仅支持 llama.cpp 后端"
-      },
-      "backends": {
-        "llamacpp": {
-          "port": 8111,
-          "launch_cmd": "/home/nvdspk01/llama.cpp/build/bin/llama-server --model /home/nvdspk01/models/DeepSeek-V4-Flash-0731-GGUF/UD-IQ3_XXS/DeepSeek-V4-Flash-0731-UD-IQ3_XXS-00001-of-00004.gguf --host 0.0.0.0 --port 8111 --n-gpu-layers 99 --ctx-size 4096 --threads 8 --batch-size 512",
-          "stop_cmd": "pkill -f 'llama-server.*--port 8111' 2>/dev/null; true",
-          "status_cmd": "curl -s --max-time 3 http://localhost:8111/health 2>/dev/null | grep -q ok && echo running || echo stopped"
+          "container_name": "qwen3-8-27b-sglang",
+          "port": 8011,
+          "launch_cmd": "docker run -d --name qwen3-8-27b-sglang --gpus all -p 8011:8000 -v /home/Developer/spark/models:/models lmsysorg/sglang:latest python3 -m sglang.launch_server --model-path /models/Qwen3.8-27B --host 0.0.0.0 --port 8000 --trust-remote-code --context-length 32768 --mem-fraction-static 0.70",
+          "stop_cmd": "docker stop -t 2 qwen3-8-27b-sglang 2>/dev/null; docker rm -f qwen3-8-27b-sglang 2>/dev/null; true",
+          "status_cmd": "docker ps --filter name=qwen3-8-27b-sglang --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8-27b-sglang && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8011/health 2>/dev/null) = 200 ] && echo running || echo stopped"
         }
       }
     }
   ],
-  "default_model": "qwen36-27b",
+  "default_model": "qwen3-8-27b",
   "models_base_dir": "/home/nvdspk01/models"
 }

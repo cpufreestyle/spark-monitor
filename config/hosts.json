@@ -3,7 +3,7 @@
   "hosts": [
     {
       "id": "spark",
-      "name": "NVIDIA DGX Spark GB10 · spark-a44d",
+      "name": "NVIDIA DGX Spark GB10",
       "primary": true,
       "gpu": "nvidia",
       "models_dir": "/home/Developer/spark/models",
