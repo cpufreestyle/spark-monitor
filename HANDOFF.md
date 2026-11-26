@@ -7,6 +7,14 @@
 
 | Commit | 日期 | 内容 |
 |--------|------|------|
+| `553987b` | 11-24 | **feat(video): 致敬片插入模式** — `docs/video/build_tribute.py`（Pillow 分镜 + ffmpeg，standalone 62s / insert 100.7s）；素材 `docs/video/assets/` 入库；成片进 .gitignore |
+| `94306dd` | 11-24 | **fix(engine)** — vLLM/sglang `status_cmd` 改按 HTTP 200 判定（原 `grep OK` 使运行中模型显示 stopped）；SGLang `mem-fraction` 0.70→0.40（GB10 统一内存叠加防 OOM）；注册 Inkling-2-Mini（8012/8013，引擎不支持已标注）；解析函数抽离 `parsers.py`；测试 153 passed |
+| `0d7d5fb` | 11-22 | chore: spark-a44d 模型目录迁移后的 hosts/models 同步 |
+| `20fbb23` | 11-16 | **feat(video): 宣传片 v2** — 真机截图 + 真实终端输出（`build_v2.py` + `scenes2.html`） |
+| `15bbc79` | 11-16 | feat(monitor): 接入新主机 spark-a44d（GB10）+ 端口探测扩展 |
+| `74ee89f` | 11-16 | ci: GitHub Actions 测试流水线（Python 3.10 / 3.12） |
+| `ed0b42f` | 11-16 | docs: README 中英双语 + MIT LICENSE + Makefile/pyproject |
+| `60eb663` | 11-16 | docs: README 重写（截图/架构/API/限制）+ `scripts/export_public.py` 公开镜像导出 |
 | `d621f07` | 09-03 | **feat: 多主机监控支持 (v2.3)** — `config/hosts.json` 主机注册表（spark=primary/nvidia，amd395=amd）；`ssh_utils` 多主机层（`host_exec`/`get_host_client`，凭据按 `<credential_env>_*` 读 `.env`）；monitor 采集与模型操作按主机路由，AMD 用 `rocm-smi` JSON 解析；AMD 主机自动发现模型仅生成 llama.cpp 后端；各主机独立内存保护与端口分配；前端多主机状态卡片；engine_switcher 按主机路由。同一 commit 含存量安全整改（benchmark 端点改环境变量+scheme 校验、告警 webhook 强制 https、LiteLLM api_key 改环境变量、`SPARK_MODELS_CONFIG` 限项目目录、ccswitch 引擎白名单）并**删除过时脚本 `install_sglang.py`**、`.gitignore` 排除 `.mimosa/` 与 `CODELY.md`。测试 43/43 |
 | `f45a327` | 09-03 | fix: 修复 `/api/status` 因 hosts 条目缺少 `id` 键而崩溃 — v2.3 引入的 bug：采集结果本就以 host_id 为键，`/api/status` 却再用 `h["id"]` 重建字典（采集条目无 `id` 键 → KeyError）；修法为直接 `dict(cache["hosts"])`。含回归测试 |
 | `fae94e2` | 09-13 | fix: 静默 paramiko 内部日志 + 熔断计数半开重置 |
@@ -183,7 +191,7 @@ Mimosa 1.0.3 git 门禁对 commit 报 10 个高危，均为**结构性误报**�
 - **冒烟端口用 8888，不要传 `SPARK_HTTP_PORT`**：`monitor.py` 从 `.env` 加载 `SPARK_HTTP_PORT=8888`，**会覆盖 shell 传入的环境变量**（曾误以为服务监听 18999、时有时无；`lsof` 把 8888 显示为 `*:ddi-tcp-1` 是 `/etc/services` 的 `ddi-tcp-1 8888/tcp` 显示映射，非异常）
 - **冒烟结果**：`/` 200（58168 bytes，tribute-banner 7 命中、data-theme="tribute" 4 命中、theme-toggle 6 命中）、`/api/status` `/api/history` `/api/usage` `/api/models` 全 200；t=3/8/15/25/40s 五次 curl 稳定 200
 - **视觉验收**：headless Chrome（`/Applications/Google Chrome.app`，157.0.8103.51）`--screenshot` 1440×1000 与 1440×3200 全页渲染，黑金主题/致敬横幅/切换按钮/GPU 卡/历史区/进程区/Docker 区全部正常。注意 chrome-devtools MCP 与 playwright MCP 本轮均因 profile 锁 / browsers 未安装不可用，系统 Chrome headless 是可靠替代
-- **测试**：`.venv/bin/python3 -m pytest test_monitor.py -q` → **121 passed**（0.14s）
+- **测试**：`.venv/bin/python3 -m pytest test_monitor.py -q` → **153 passed**（0.14s）
 - **SSH 现象**：DGX 主机 SSH 日志刷 `Error reading SSH protocol banner` / `No existing session`，期间曾短暂 ESTABLISHED 到 `c-73-237-141-115.hsd1.ga.comcast.net:1919` 后又断 → 远端不稳定，与 P3（DGX 不可达，已由用户取消）一致，不影响 HTTP 面板
 
 ### 8.5 致敬图标 v3（已提交 `4509768`，2026-11-15）
