@@ -21,3 +21,10 @@ CODELY.md
 
 # macOS
 .DS_Store
+
+# 宣传片成片：build_tribute.py 可随时重建，不重复入库
+# （v2 原片是 insert 模式的输入素材，保留在库）
+docs/video/SparkMonitor-tribute-v3.mp4
+docs/video/SparkMonitor-tribute-v4.mp4
+docs/video/SparkMonitor-tribute-insert.mp4
+docs/video/SparkMonitor-tribute-standalone.mp4
