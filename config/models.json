@@ -17,7 +17,7 @@
           "port": 8010,
           "launch_cmd": "docker run -d --name qwen3-8-27b --gpus all --network host -v /home/Developer/spark/models:/models vllm/vllm-openai:latest --model /models/Qwen3.8-27B --host 0.0.0.0 --port 8010 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.55",
           "stop_cmd": "docker stop -t 2 qwen3-8-27b 2>/dev/null; docker rm -f qwen3-8-27b 2>/dev/null; true",
-          "status_cmd": "docker ps --filter name=qwen3-8-27b --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8-27b && curl -s --max-time 3 http://localhost:8010/health 2>/dev/null | grep -q OK && echo running || echo stopped"
+          "status_cmd": "docker ps --filter name=qwen3-8-27b --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8-27b && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8010/health 2>/dev/null) = 200 ] && echo running || echo stopped"
         },
         "sglang": {
           "image": "lmsysorg/sglang:latest",
@@ -26,6 +26,37 @@
           "launch_cmd": "docker run -d --name qwen3-8-27b-sglang --gpus all -p 8011:8000 -v /home/Developer/spark/models:/models lmsysorg/sglang:latest python3 -m sglang.launch_server --model-path /models/Qwen3.8-27B --host 0.0.0.0 --port 8000 --trust-remote-code --context-length 32768 --mem-fraction-static 0.70",
           "stop_cmd": "docker stop -t 2 qwen3-8-27b-sglang 2>/dev/null; docker rm -f qwen3-8-27b-sglang 2>/dev/null; true",
           "status_cmd": "docker ps --filter name=qwen3-8-27b-sglang --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8-27b-sglang && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8011/health 2>/dev/null) = 200 ] && echo running || echo stopped"
+        }
+      }
+    },
+    {
+      "id": "inkling-2-mini",
+      "name": "Inkling-2-Mini",
+      "description": "自动发现 · inkling2_loop · 19G",
+      "model_path": "/models/Inkling-2-Mini",
+      "huggingface_repo": "",
+      "host": "spark",
+      "default_backend": "vllm",
+      "incompatible_backends": {
+        "vllm": "当前镜像 vLLM 0.22.1 / transformers 5.10.2 不支持 inkling2_loop 架构，需等引擎支持后再启用",
+        "sglang": "当前镜像 SGLang 0.5.23 不支持 inkling2_loop 架构，需等引擎支持后再启用"
+      },
+      "backends": {
+        "vllm": {
+          "image": "vllm/vllm-openai:latest",
+          "container_name": "inkling-2-mini",
+          "port": 8012,
+          "launch_cmd": "docker run -d --name inkling-2-mini --gpus all --network host -v /home/Developer/spark/models:/models vllm/vllm-openai:latest --model /models/Inkling-2-Mini --host 0.0.0.0 --port 8012 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.45",
+          "stop_cmd": "docker stop -t 2 inkling-2-mini 2>/dev/null; docker rm -f inkling-2-mini 2>/dev/null; true",
+          "status_cmd": "docker ps --filter name=inkling-2-mini --format '{{.Names}}' 2>/dev/null | grep -q inkling-2-mini && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8012/health 2>/dev/null) = 200 ] && echo running || echo stopped"
+        },
+        "sglang": {
+          "image": "lmsysorg/sglang:latest",
+          "container_name": "inkling-2-mini-sglang",
+          "port": 8013,
+          "launch_cmd": "docker run -d --name inkling-2-mini-sglang --gpus all --network host -v /home/Developer/spark/models:/models lmsysorg/sglang:latest python3 -m sglang.launch_server --model-path /models/Inkling-2-Mini --host 0.0.0.0 --port 8013 --trust-remote-code --context-length 32768 --mem-fraction-static 0.40",
+          "stop_cmd": "docker stop -t 2 inkling-2-mini-sglang 2>/dev/null; docker rm -f inkling-2-mini-sglang 2>/dev/null; true",
+          "status_cmd": "docker ps --filter name=inkling-2-mini-sglang --format '{{.Names}}' 2>/dev/null | grep -q inkling-2-mini-sglang && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8013/health 2>/dev/null) = 200 ] && echo running || echo stopped"
         }
       }
     }

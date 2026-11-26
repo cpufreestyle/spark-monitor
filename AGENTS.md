@@ -44,7 +44,7 @@ Spark Monitor 是一个 **GPU 推理服务器监控与模型管理平台**，通
 
 1. **四后端推理架构**: 每个模型可配置多个后端（vllm / sglang / llamacpp / ds4），通过 `default_backend` 和 `incompatible_backends` 控制兼容性
 2. **SSH 远程执行**: 所有模型操作（启动/停止/切换/状态检测）通过 paramiko SSH 到目标服务器执行 shell 命令
-6. **端口分配**: 状态/面板 `:8888`（SPARK_HTTP_PORT）；引擎切换界面 `:8889`（SPARK_ENGINE_HTTP_PORT）；推理后端 vllm `:8001` / `:8010`，sglang `:8012`，llamacpp `:8111`，ds4 `:8200`
+6. **端口分配**: 状态/面板 `:8888`（SPARK_HTTP_PORT）；引擎切换界面 `:8889`（SPARK_ENGINE_HTTP_PORT）；推理后端按模型成对分配，vLLM 取 `next_port`、SGLang 取 `next_port + 1`（`config/models.json` 现为 Qwen3.8-27B `8010/8011`、Inkling-2-Mini `8012/8013`），llama.cpp 取 `next_port + 100`，ds4 `:8200`；同一主机内端口不可冲突
 3. **后台线程采集**: `monitor.py` 使用后台线程每 3 秒采集系统状态（GPU、内存、磁盘），通过全局 `cache` + `cache_lock` 共享
 4. **前端状态显示**: 前端通过轮询 API 获取模型实时状态，以视觉样式区分 running / starting / stopped
 5. **内存安全机制**: 启动前检查 GPU 可用显存，超阈值拒绝启动；OOM 保护自动停止低优先级模型

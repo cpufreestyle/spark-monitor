@@ -287,6 +287,30 @@ class TestGenerateModelConfig:
         assert "backends" in cfg
         assert "10G" in cfg["description"]
 
+    def test_vllm_status_uses_http_code_not_body(self):
+        """vLLM 的 /health 只回 200、正文为空，按正文 grep OK 会让运行中的模型永远显示 stopped。"""
+        sm = {"name": "TestModel", "path": "test", "full_path": "/models/test"}
+        status = generate_model_config(sm, 8010)["backends"]["vllm"]["status_cmd"]
+        assert "http_code" in status and "= 200" in status
+        assert "grep -q OK" not in status
+
+    def test_sglang_mem_fraction_is_conservative(self):
+        """SGLang 与常驻模型共享统一内存，0.70 会叠爆（GB10 121G 实测）。"""
+        sm = {"name": "Qwen3-32B", "path": "qwen3-32b", "full_path": "/models/qwen3-32b"}
+        launch = generate_model_config(sm, 8010)["backends"]["sglang"]["launch_cmd"]
+        assert "--mem-fraction-static 0.40" in launch
+        assert "0.70" not in launch
+
+    def test_backends_share_network_mode_and_port(self):
+        """两个后端都用 --network host，SGLang 直接监听自己的端口，避免 -p 映射与 host 网络混用。"""
+        sm = {"name": "Qwen3-32B", "path": "qwen3-32b", "full_path": "/models/qwen3-32b"}
+        backends = generate_model_config(sm, 8010)["backends"]
+        for name in ("vllm", "sglang"):
+            launch = backends[name]["launch_cmd"]
+            assert "--network host" in launch, name
+            assert " -p " not in launch, name
+            assert f"--port {backends[name]['port']}" in launch, name
+
 
 # ============ 多主机支持（amd395 等） ============
 import ssh_utils  # noqa: E402
@@ -725,7 +749,7 @@ class TestParseSwitchBody:
 
 
 # ============ _stop_other_models_on_host ============
-from monitor import _stop_other_models_on_host, _build_dashboard_fallback  # noqa: E402
+from monitor import _stop_other_models_on_host, _build_dashboard_fallback, _launch_model  # noqa: E402
 
 
 class TestStopOtherModelsOnHost:
@@ -812,6 +836,21 @@ class TestStopOtherModelsOnHost:
         ok = _stop_other_models_on_host(self._models(), "m1", "spark", backends, "vllm")
         assert stopped == ["docker stop c-m1-sglang"]
         assert ok is True
+
+    def test_launch_rejects_incompatible_backend(self, monkeypatch):
+        """前端只置灰不兼容后端，直接调 API 不能真的拉起一个必失败的容器。"""
+        model = {
+            "id": "ink", "host": "spark", "default_backend": "vllm",
+            "incompatible_backends": {"vllm": "引擎不支持该架构"},
+            "backends": {"vllm": {"launch_cmd": "docker run -d x", "stop_cmd": "true"}},
+        }
+        ran = []
+        monkeypatch.setattr("monitor.load_models_config", lambda: [model])
+        monkeypatch.setattr("monitor.exec_on", lambda *a, **k: ran.append(a))
+        res = _launch_model("ink", "vllm")
+        assert res["success"] is False
+        assert "引擎不支持该架构" in res["error"]
+        assert ran == []
 
 
 class TestDashboardFallback:
