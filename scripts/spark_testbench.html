@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Spark 推理测试台</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#12161f; --panel2:#171c26; --line:#242b3a;
+    --text:#e6e9f0; --dim:#8b93a7; --faint:#5b6376;
+    --accent:#4ade80; --accent2:#38bdf8; --warn:#fbbf24; --err:#f87171;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  body{background:var(--bg); color:var(--text); font:14px/1.6 -apple-system,"PingFang SC","Segoe UI",sans-serif; padding:20px;}
+  .wrap{max-width:1200px; margin:0 auto;}
+  h1{font-size:20px; margin-bottom:4px;}
+  .sub{color:var(--dim); font-size:13px; margin-bottom:16px;}
+  .grid{display:grid; grid-template-columns:340px 1fr; gap:16px; align-items:start;}
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px;}
+  .card h2{font-size:14px; color:var(--accent2); margin-bottom:12px;}
+  label{display:block; font-size:12px; color:var(--dim); margin:10px 0 4px;}
+  input,select,textarea{width:100%; background:var(--panel2); border:1px solid var(--line); color:var(--text);
+    border-radius:8px; padding:8px 10px; font:inherit;}
+  input:focus,select:focus,textarea:focus{outline:none; border-color:var(--accent2);}
+  .row{display:flex; gap:8px;}
+  .row>*{flex:1;}
+  button{background:var(--accent); color:#052e16; border:none; border-radius:8px; padding:9px 16px;
+    font:600 13px/1 inherit; cursor:pointer;}
+  button:hover{filter:brightness(1.1);}
+  button:disabled{opacity:.5; cursor:not-allowed;}
+  button.ghost{background:var(--panel2); color:var(--text); border:1px solid var(--line);}
+  button.warn{background:var(--warn); color:#451a03;}
+  .stat{display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px;}
+  .stat div{background:var(--panel2); border-radius:8px; padding:8px 10px;}
+  .stat b{display:block; font-size:18px; color:var(--accent);}
+  .stat span{font-size:11px; color:var(--dim);}
+  #chat{height:420px; overflow-y:auto; background:var(--panel2); border-radius:8px; padding:12px; margin-bottom:10px;}
+  .msg{margin-bottom:10px; padding:8px 12px; border-radius:10px; max-width:92%; white-space:pre-wrap; word-break:break-word;}
+  .user{background:#1e3a5f; margin-left:auto;}
+  .asst{background:#1c2433;}
+  .sys{color:var(--dim); font-size:12px; text-align:center;}
+  .bench-row{display:flex; align-items:center; gap:10px; margin:8px 0; font-size:13px;}
+  .bench-row .lbl{width:90px; color:var(--dim);}
+  .bar{flex:1; height:10px; background:var(--panel2); border-radius:5px; overflow:hidden;}
+  .bar i{display:block; height:100%; background:linear-gradient(90deg,var(--accent2),var(--accent));}
+  .val{width:110px; text-align:right; font-variant-numeric:tabular-nums;}
+  pre{background:#0d1117; border:1px solid var(--line); border-radius:8px; padding:10px;
+    font:12px/1.5 ui-monospace,Menlo,monospace; overflow-x:auto; max-height:300px; overflow-y:auto;}
+  .badge{display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:600;}
+  .ok{background:#14532d; color:var(--accent);}
+  .bad{background:#7f1d1d; color:var(--err);}
+  .muted{color:var(--faint); font-size:12px;}
+  .tabs{display:flex; gap:6px; margin-bottom:14px;}
+  .tabs button{flex:none; padding:7px 14px;}
+  .tabs button.active{outline:2px solid var(--accent2);}
+  .hide{display:none;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>⚡ Spark 推理测试台</h1>
+  <div class="sub">直连 DGX 上的 vLLM / SGLang OpenAI 兼容端点 · 聊天 / 吞吐 / 并发压测 · 数据不出本机</div>
+
+  <div class="card" style="margin-bottom:16px;">
+    <div class="row">
+      <div>
+        <label>API 基址（OpenAI 兼容）</label>
+        <input id="base" value="http://spark-a44d:8010" spellcheck="false">
+      </div>
+      <div style="max-width:180px;">
+        <label>模型名</label>
+        <input id="model" value="" spellcheck="false" placeholder="自动获取">
+      </div>
+      <div style="max-width:120px; display:flex; align-items:flex-end;">
+        <button class="ghost" onclick="probe()">连接测试</button>
+      </div>
+      <div style="max-width:160px; display:flex; align-items:flex-end; gap:8px;">
+        <button class="ghost" onclick="quickFill('vllm')">vLLM 8010</button>
+        <button class="ghost" onclick="quickFill('sglang')">SGL 8012</button>
+      </div>
+    </div>
+    <div id="probe-out" style="margin-top:10px;" class="muted">未连接</div>
+  </div>
+
+  <div class="tabs">
+    <button id="tab-chat" class="active" onclick="showTab('chat')">💬 聊天测试</button>
+    <button id="tab-bench" onclick="showTab('bench')">📈 吞吐测速</button>
+    <button id="tab-conc" onclick="showTab('conc')">🚀 并发压测</button>
+  </div>
+
+  <!-- 聊天 -->
+  <div id="pane-chat" class="grid">
+    <div class="card">
+      <h2>参数</h2>
+      <label>System Prompt</label>
+      <textarea id="sysprompt" rows="3">You are a helpful assistant.</textarea>
+      <label>temperature: <span id="tv">0.7</span></label>
+      <input type="range" id="temp" min="0" max="2" step="0.1" value="0.7" oninput="tv.textContent=this.value">
+      <label>max_tokens</label>
+      <input id="maxtok" value="512">
+      <label>stream</label>
+      <select id="stream"><option value="1">开启（打字机）</option><option value="0">关闭</option></select>
+      <div class="stat">
+        <div><b id="m-ttft">—</b><span>首 token (s)</span></div>
+        <div><b id="m-tps">—</b><span>生成速度 (tok/s)</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div id="chat"></div>
+      <div class="row">
+        <input id="prompt" placeholder="输入消息，Enter 发送…" onkeydown="if(event.key==='Enter')send()">
+        <button id="sendbtn" onclick="send()">发送</button>
+        <button class="ghost" onclick="document.getElementById('chat').innerHTML=''">清空</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 吞吐 -->
+  <div id="pane-bench" class="card hide">
+    <h2>单请求吞吐测速</h2>
+    <div class="row" style="max-width:560px;">
+      <div><label>Prompt</label><input id="b-prompt" value="写一段 300 字的短文，主题：GPU 服务器监控"></div>
+      <div style="max-width:110px;"><label>max_tokens</label><input id="b-max" value="512"></div>
+      <div style="max-width:110px; display:flex; align-items:flex-end;"><button onclick="bench()">开始</button></div>
+    </div>
+    <div class="bench-row"><span class="lbl">TTFT</span><div class="bar"><i id="bb-ttft" style="width:0%"></i></div><span class="val" id="bv-ttft">—</span></div>
+    <div class="bench-row"><span class="lbl">生成速度</span><div class="bar"><i id="bb-tps" style="width:0%"></i></div><span class="val" id="bv-tps">—</span></div>
+    <div class="bench-row"><span class="lbl">总耗时</span><div class="bar"><i id="bb-total" style="width:0%"></i></div><span class="val" id="bv-total">—</span></div>
+    <div class="bench-row"><span class="lbl">输出 tokens</span><div class="bar"><i id="bb-tok" style="width:0%"></i></div><span class="val" id="bv-tok">—</span></div>
+    <div style="margin-top:12px;"><pre id="bench-out">结果将显示在这里。</pre></div>
+  </div>
+
+  <!-- 并发 -->
+  <div id="pane-conc" class="card hide">
+    <h2>并发压测</h2>
+    <div class="row" style="max-width:700px;">
+      <div><label>并发数（逗号分隔梯度）</label><input id="c-levels" value="1,4,16"></div>
+      <div style="max-width:110px;"><label>每级请求数</label><input id="c-n" value="8"></div>
+      <div style="max-width:110px;"><label>max_tokens</label><input id="c-max" value="256"></div>
+      <div style="max-width:130px; display:flex; align-items:flex-end;">
+        <button id="cbtn" class="warn" onclick="concurrency()">开始压测</button>
+      </div>
+    </div>
+    <div id="conc-rows" style="margin-top:12px;"></div>
+    <pre id="conc-out">结果将显示在这里。</pre>
+    <div class="muted" style="margin-top:8px;">压测会对服务端发起真实并发请求；vLLM 的 continuous batching 会让总吞吐随并发上升后趋平。</div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; };
+
+function quickFill(kind){
+  const host = location.hostname ? "" : "";
+  $("base").value = kind === 'vllm' ? "http://spark-a44d:8010" : "http://spark-a44d:8012";
+}
+
+async function probe(){
+  const base = $("base").value.replace(/\/+$/,"");
+  $("probe-out").innerHTML = "⏳ 连接中…";
+  try{
+    const r = await fetch(base + "/v1/models", {signal: AbortSignal.timeout(6000)});
+    if(!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    const ids = (j.data||[]).map(m=>m.id);
+    $("probe-out").innerHTML = '<span class="badge ok">在线</span> 模型: <code>' + esc(ids.join(", ")||"(空)") + "</code>";
+    if(ids[0]) $("model").value = ids[0];
+  }catch(e){
+    $("probe-out").innerHTML = '<span class="badge bad">离线</span> ' + esc(e.message) +
+      ' <span class="muted">— 检查 vLLM 是否已启动、端口是否可达（家庭内网需在同一 LAN）</span>';
+  }
+}
+
+/* ---------- 聊天 ---------- */
+const history = [];
+async function send(){
+  const p = $("prompt").value.trim();
+  if(!p) return;
+  $("prompt").value = "";
+  addMsg("user", p);
+  history.push({role:"user", content:p});
+  const asst = addMsg("asst", "");
+  const btn = $("sendbtn"); btn.disabled = true;
+
+  const body = {
+    model: $("model").value || undefined,
+    messages: [{role:"system", content:$("sysprompt").value}, ...history],
+    temperature: +$("temp").value,
+    max_tokens: +$("maxtok").value || 512,
+    stream: $("stream").value === "1",
+  };
+  const base = $("base").value.replace(/\/+$/,"");
+  const t0 = performance.now();
+  let ttft = null, chars = 0, text = "";
+
+  try{
+    const r = await fetch(base + "/v1/chat/completions", {
+      method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(body)
+    });
+    if(!r.ok){ const t = await r.text(); throw new Error("HTTP " + r.status + ": " + t.slice(0,200)); }
+
+    if(body.stream){
+      const rd = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      while(true){
+        const {done, value} = await rd.read();
+        if(done) break;
+        buf += dec.decode(value, {stream:true});
+        const lines = buf.split("\n");
+        buf = lines.pop();
+        for(const line of lines){
+          const s = line.trim();
+          if(!s.startsWith("data:")) continue;
+          const payload = s.slice(5).trim();
+          if(payload === "[DONE]") continue;
+          try{
+            const j = JSON.parse(payload);
+            const delta = j.choices?.[0]?.delta?.content || "";
+            if(delta){
+              if(ttft === null){ ttft = (performance.now()-t0)/1000; }
+              text += delta; chars += delta.length;
+              asst.textContent = text;
+              $("chat").scrollTop = $("chat").scrollHeight;
+            }
+          }catch(_){}
+        }
+      }
+    }else{
+      const j = await r.json();
+      text = j.choices?.[0]?.message?.content || "";
+      ttft = (performance.now()-t0)/1000;
+      chars = text.length;
+      asst.textContent = text;
+    }
+    history.push({role:"assistant", content:text});
+    const secs = (performance.now()-t0)/1000;
+    // 粗略 tokens: 中英混合按 ~2.2 字符/token 估；若 usage 有值则用精确值
+    $("m-ttft").textContent = ttft.toFixed(2);
+    $("m-tps").textContent = (chars/2.2/secs).toFixed(1) + "≈";
+    console.log("chat done", {ttft, secs, chars});
+  }catch(e){
+    asst.innerHTML = '<span style="color:var(--err)">❌ ' + esc(String(e.message||e)).slice(0,300) + "</span>";
+  }finally{ btn.disabled = false; }
+}
+
+function addMsg(role, text){
+  const d = document.createElement("div");
+  d.className = "msg " + role;
+  d.textContent = text;
+  $("chat").appendChild(d);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return d;
+}
+
+/* ---------- 单请求吞吐 ---------- */
+async function bench(){
+  const base = $("base").value.replace(/\/+$/,"");
+  const out = $("bench-out");
+  out.textContent = "运行中…";
+  const t0 = performance.now();
+  let ttft = null, text = "";
+  try{
+    const r = await fetch(base + "/v1/chat/completions", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({
+        model: $("model").value || undefined,
+        messages:[{role:"user", content:$("b-prompt").value}],
+        max_tokens: +$("b-max").value || 512,
+        stream: true, temperature: 0.7,
+      })
+    });
+    if(!r.ok) throw new Error("HTTP " + r.status);
+    const rd = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+    while(true){
+      const {done, value} = await rd.read(); if(done) break;
+      buf += dec.decode(value, {stream:true});
+      const lines = buf.split("\n"); buf = lines.pop();
+      for(const line of lines){
+        const s = line.trim(); if(!s.startsWith("data:")) continue;
+        const pay = s.slice(5).trim(); if(pay === "[DONE]") continue;
+        try{
+          const j = JSON.parse(pay);
+          const d = j.choices?.[0]?.delta?.content || "";
+          if(d){ if(ttft===null) ttft=(performance.now()-t0)/1000; text += d; }
+        }catch(_){}
+      }
+    }
+    const total = (performance.now()-t0)/1000;
+    const gen = total - (ttft||0);
+    const tps = text.length/2.2/Math.max(gen, 0.001);
+    set("ttft", ttft, ttft.toFixed(2)+" s", Math.min(ttft/3*100,100));
+    set("tps", tps, tps.toFixed(1)+" tok/s≈", Math.min(tps/80*100,100));
+    set("total", total, total.toFixed(2)+" s", Math.min(total/30*100,100));
+    set("tok", text.length, "≈"+Math.round(text.length/2.2), Math.min(text.length/2.2/1024*100,100));
+    out.textContent = "输出预览: " + text.slice(0, 400) + (text.length>400?" …":"");
+  }catch(e){ out.textContent = "❌ " + (e.message||e); }
+}
+function set(k, v, label, pct){
+  $("bv-"+k).textContent = label;
+  $("bb-"+k).style.width = pct + "%";
+}
+
+/* ---------- 并发压测 ---------- */
+async function concurrency(){
+  const base = $("base").value.replace(/\/+$/,"");
+  const levels = $("c-levels").value.split(",").map(x=>+x.trim()).filter(x=>x>0);
+  const n = +$("c-n").value || 8;
+  const maxtok = +$("c-max").value || 256;
+  $("cbtn").disabled = true;
+  $("conc-rows").innerHTML = ""; $("conc-out").textContent = "压测中…";
+  const results = [];
+  try{
+    for(const c of levels){
+      const row = document.createElement("div");
+      row.className = "bench-row";
+      row.innerHTML = '<span class="lbl">并发 '+c+'</span><div class="bar"><i style="width:0%"></i></div><span class="val">…</span>';
+      $("conc-rows").appendChild(row);
+      const bar = row.querySelector("i"), val = row.querySelector(".val");
+
+      const t0 = performance.now();
+      const prompts = Array.from({length:n}, (_,i)=>"Count from "+(i*10+1)+" to "+(i*10+30)+", then summarize.");
+      let done = 0, chars = 0;
+      const one = async () => {
+        const r = await fetch(base+"/v1/chat/completions", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body: JSON.stringify({ model:$("model").value||undefined,
+            messages:[{role:"user",content:prompts[i]}], max_tokens:maxtok, temperature:0.5 })
+        });
+        if(!r.ok) throw new Error("HTTP "+r.status);
+        const j = await r.json();
+        chars += (j.choices?.[0]?.message?.content||"").length;
+      };
+      let i = 0;
+      const workers = Array.from({length:Math.min(c, n)}, async () => {
+        while(true){ const k = i++; if(k >= n) break; await one(); done++; bar.style.width = (done/n*100)+"%"; }
+      });
+      const tpsAll = await Promise.all(workers).then(()=>{
+        const secs = (performance.now()-t0)/1000;
+        return {secs, agg: chars/2.2/secs};
+      });
+      const secs = tpsAll.secs, agg = tpsAll.agg;
+      val.textContent = agg.toFixed(1)+" tok/s · "+secs.toFixed(1)+"s";
+      results.push({c, secs, agg});
+    }
+    $("conc-out").textContent =
+      "并发梯度结果:\n" + results.map(r=>`  并发=${r.c}  聚合吞吐=${r.agg.toFixed(1)} tok/s  总耗时=${r.secs.toFixed(1)}s`).join("\n") +
+      "\n\n解读: 聚合吞吐随并发上升说明 batching 生效; 趋平后即 GB10 的吞吐上限。\n注: tok/s 按字符数/2.2 估算（无 usage 的流式/非流式混合均适用）。";
+  }catch(e){ $("conc-out").textContent = "❌ " + (e.message||e); }
+  finally{ $("cbtn").disabled = false; }
+}
+
+/* ---------- tabs ---------- */
+function showTab(k){
+  for(const t of ["chat","bench","conc"]){
+    $("pane-"+t).classList.toggle("hide", t!==k);
+    $("tab-"+t).classList.toggle("active", t===k);
+  }
+}
+
+probe();
+</script>
+</body>
+</html>

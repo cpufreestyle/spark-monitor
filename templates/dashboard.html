@@ -803,6 +803,12 @@ function updateModels(models) {
             ? `端口: ${selectedPort} · 容器: ${selectedContainer} · ${m.model_path}${sizeInfo}`
             : `${m.model_path}${sizeInfo}${m.model_type ? ' · '+m.model_type : ''}`;
 
+        // 所有已配置后端都不兼容时禁用启动（如引擎版本不支持模型架构）
+        const usableBackends = backendNames.filter(b => !(m.incompatible_backends || {})[b]);
+        const allIncompatible = isConfigured && backendNames.length > 0 && usableBackends.length === 0;
+        const startDisabledAttr = allIncompatible ? 'disabled title="当前引擎不支持此模型架构，启动必然失败"' : '';
+        const startBtnCls = allIncompatible ? 'btn btn-stop' : 'btn btn-start';
+
         return `
         <div class="model-item ${m.status==='running'?'active':''} ${m.status==='loading'?'active':''}" id="model-${m.id}">
             <div class="model-info">
@@ -817,8 +823,8 @@ function updateModels(models) {
             </div>
             <div class="model-actions">
                 ${m.status==='stopped' && isConfigured ? `
-                    <button class="btn btn-switch" onclick="switchModel('${m.id}')">切换</button>
-                    <button class="btn btn-start" onclick="startModel('${m.id}')">启动</button>
+                    <button class="btn btn-switch" onclick="switchModel('${m.id}')" ${startDisabledAttr}>切换</button>
+                    <button class="${startBtnCls}" onclick="startModel('${m.id}')" ${startDisabledAttr}>启动</button>
                 ` : ''}
                 ${(m.status==='running' || m.status==='loading') && isConfigured ? `
                     <button class="btn btn-stop" onclick="stopModel('${m.id}')">停止</button>

@@ -165,6 +165,18 @@ def get_ssh_client():
 
         # 重试连接（指数退避）
         last_err = None
+        # 密钥认证优先（SPARK_SSH_KEY_PATH），否则密码认证
+        key_path = os.environ.get("SPARK_SSH_KEY_PATH", "")
+        auth_kwargs = dict(
+            timeout=15,
+            banner_timeout=30,
+            auth_timeout=30,
+            allow_agent=False,
+        )
+        if key_path and os.path.exists(key_path):
+            auth_kwargs.update(key_filename=key_path, look_for_keys=False)
+        else:
+            auth_kwargs.update(password=SSH_PASS, look_for_keys=False)
         for attempt in range(SSH_MAX_RETRIES):
             try:
                 client = paramiko.SSHClient()
@@ -173,12 +185,7 @@ def get_ssh_client():
                     hostname=SSH_HOST,
                     port=SSH_PORT,
                     username=SSH_USER,
-                    password=SSH_PASS,
-                    timeout=15,
-                    banner_timeout=30,
-                    auth_timeout=30,
-                    allow_agent=False,
-                    look_for_keys=False,
+                    **auth_kwargs,
                 )
                 # 设置 TCP keepalive 防止空闲断连
                 transport = client.get_transport()

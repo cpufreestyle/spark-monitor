@@ -12,10 +12,10 @@
       "default_backend": "vllm",
       "backends": {
         "vllm": {
-          "image": "vllm/vllm-openai:latest",
+          "image": "vllm/vllm-openai:v0.22.1-legacy",
           "container_name": "qwen3-8-27b",
           "port": 8010,
-          "launch_cmd": "docker run -d --name qwen3-8-27b --gpus all --network host -v /home/Developer/spark/models:/models vllm/vllm-openai:latest --model /models/Qwen3.8-27B --host 0.0.0.0 --port 8010 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.55",
+          "launch_cmd": "docker run -d --name qwen3-8-27b --gpus all --network host -v /home/Developer/spark/models:/models vllm/vllm-openai:v0.22.1-legacy --model /models/Qwen3.8-27B --host 0.0.0.0 --port 8010 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.75 --max-num-seqs 128",
           "stop_cmd": "docker stop -t 2 qwen3-8-27b 2>/dev/null; docker rm -f qwen3-8-27b 2>/dev/null; true",
           "status_cmd": "docker ps --filter name=qwen3-8-27b --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8-27b && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8010/health 2>/dev/null) = 200 ] && echo running || echo stopped"
         },
@@ -23,7 +23,7 @@
           "image": "lmsysorg/sglang:latest",
           "container_name": "qwen3-8-27b-sglang",
           "port": 8011,
-          "launch_cmd": "docker run -d --name qwen3-8-27b-sglang --gpus all -p 8011:8000 -v /home/Developer/spark/models:/models lmsysorg/sglang:latest python3 -m sglang.launch_server --model-path /models/Qwen3.8-27B --host 0.0.0.0 --port 8000 --trust-remote-code --context-length 32768 --mem-fraction-static 0.70",
+          "launch_cmd": "docker run -d --name qwen3-8-27b-sglang --gpus all -p 8011:8000 -v /home/Developer/spark/models:/models lmsysorg/sglang:latest python3 -m sglang.launch_server --model-path /models/Qwen3.8-27B --host 0.0.0.0 --port 8000 --trust-remote-code --context-length 32768 --mem-fraction-static 0.40 --max-running-requests 128",
           "stop_cmd": "docker stop -t 2 qwen3-8-27b-sglang 2>/dev/null; docker rm -f qwen3-8-27b-sglang 2>/dev/null; true",
           "status_cmd": "docker ps --filter name=qwen3-8-27b-sglang --format '{{.Names}}' 2>/dev/null | grep -q qwen3-8-27b-sglang && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8011/health 2>/dev/null) = 200 ] && echo running || echo stopped"
         }
@@ -57,6 +57,64 @@
           "launch_cmd": "docker run -d --name inkling-2-mini-sglang --gpus all --network host -v /home/Developer/spark/models:/models lmsysorg/sglang:latest python3 -m sglang.launch_server --model-path /models/Inkling-2-Mini --host 0.0.0.0 --port 8013 --trust-remote-code --context-length 32768 --mem-fraction-static 0.40",
           "stop_cmd": "docker stop -t 2 inkling-2-mini-sglang 2>/dev/null; docker rm -f inkling-2-mini-sglang 2>/dev/null; true",
           "status_cmd": "docker ps --filter name=inkling-2-mini-sglang --format '{{.Names}}' 2>/dev/null | grep -q inkling-2-mini-sglang && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8013/health 2>/dev/null) = 200 ] && echo running || echo stopped"
+        },
+        "llamacpp": {
+          "image": "",
+          "container_name": "",
+          "port": 8014,
+          "launch_cmd": "tmux new-session -d -s inkling \"cd /home/Developer/llama.cpp/build-cuda/bin && ./llama-server -m /home/Developer/spark/models/Inkling-2-Mini-UD-Q4_K_XL.gguf --host 0.0.0.0 --port 8014 -ngl 99 --ctx-size 1048576 -t 8 --alias inkling-2-mini 2>&1 | tee /tmp/llama_server_cuda.log\"",
+          "stop_cmd": "tmux kill-session -t inkling 2>/dev/null; true",
+          "status_cmd": "curl -s --max-time 3 -o /dev/null -w \"%{http_code}\" http://127.0.0.1:8014/health 2>/dev/null | grep -q 200 && echo running || echo stopped"
+        }
+      }
+    },
+    {
+      "id": "inkling-2-mini-ud-q8-k-xl-gguf",
+      "name": "Inkling-2-Mini-UD-Q8_K_XL.gguf",
+      "description": "自动发现 · gguf · 22G",
+      "model_path": "/models/Inkling-2-Mini-UD-Q8_K_XL.gguf",
+      "huggingface_repo": "",
+      "host": "spark",
+      "default_backend": "llamacpp",
+      "backends": {
+        "vllm": {
+          "image": "vllm/vllm-openai:latest",
+          "container_name": "inkling-2-mini-ud-q8-k-xl-gguf",
+          "port": 8016,
+          "launch_cmd": "docker run -d --name inkling-2-mini-ud-q8-k-xl-gguf --gpus all --network host -v /home/Developer/spark/models:/models vllm/vllm-openai:latest --model /models/Inkling-2-Mini-UD-Q8_K_XL.gguf --host 0.0.0.0 --port 8016 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.45 ",
+          "stop_cmd": "docker stop -t 2 inkling-2-mini-ud-q8-k-xl-gguf 2>/dev/null; docker rm -f inkling-2-mini-ud-q8-k-xl-gguf 2>/dev/null; true",
+          "status_cmd": "docker ps --filter name=inkling-2-mini-ud-q8-k-xl-gguf --format '{{.Names}}' 2>/dev/null | grep -q inkling-2-mini-ud-q8-k-xl-gguf && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8016/health 2>/dev/null) = 200 ] && echo running || echo stopped"
+        },
+        "llamacpp": {
+          "port": 8114,
+          "launch_cmd": "/home/nvdspk01/llama.cpp/build/bin/llama-server --model /models/Inkling-2-Mini-UD-Q8_K_XL.gguf --host 0.0.0.0 --port 8114 --n-gpu-layers 99 --ctx-size 8192",
+          "stop_cmd": "pkill -f 'llama-server.*--port 8114' 2>/dev/null; true",
+          "status_cmd": "curl -s --max-time 3 http://localhost:8114/health 2>/dev/null | grep -q ok && echo running || echo stopped"
+        }
+      }
+    },
+    {
+      "id": "inkling-2-mini-ud-q4-k-xl-gguf",
+      "name": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+      "description": "自动发现 · gguf · 17G",
+      "model_path": "/models/Inkling-2-Mini-UD-Q4_K_XL.gguf",
+      "huggingface_repo": "",
+      "host": "spark",
+      "default_backend": "llamacpp",
+      "backends": {
+        "vllm": {
+          "image": "vllm/vllm-openai:latest",
+          "container_name": "inkling-2-mini-ud-q4-k-xl-gguf",
+          "port": 8015,
+          "launch_cmd": "docker run -d --name inkling-2-mini-ud-q4-k-xl-gguf --gpus all --network host -v /home/Developer/spark/models:/models vllm/vllm-openai:latest --model /models/Inkling-2-Mini-UD-Q4_K_XL.gguf --host 0.0.0.0 --port 8015 --trust-remote-code --max-model-len 32768 --gpu-memory-utilization 0.45 ",
+          "stop_cmd": "docker stop -t 2 inkling-2-mini-ud-q4-k-xl-gguf 2>/dev/null; docker rm -f inkling-2-mini-ud-q4-k-xl-gguf 2>/dev/null; true",
+          "status_cmd": "docker ps --filter name=inkling-2-mini-ud-q4-k-xl-gguf --format '{{.Names}}' 2>/dev/null | grep -q inkling-2-mini-ud-q4-k-xl-gguf && [ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8015/health 2>/dev/null) = 200 ] && echo running || echo stopped"
+        },
+        "llamacpp": {
+          "port": 8115,
+          "launch_cmd": "/home/nvdspk01/llama.cpp/build/bin/llama-server --model /models/Inkling-2-Mini-UD-Q4_K_XL.gguf --host 0.0.0.0 --port 8115 --n-gpu-layers 99 --ctx-size 8192",
+          "stop_cmd": "pkill -f 'llama-server.*--port 8115' 2>/dev/null; true",
+          "status_cmd": "curl -s --max-time 3 http://localhost:8115/health 2>/dev/null | grep -q ok && echo running || echo stopped"
         }
       }
     }

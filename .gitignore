@@ -17,6 +17,7 @@ __pycache__/
 .codely-cli/
 .mimosa/
 .video_agent/
+.playwright-mcp/
 CODELY.md
 
 # macOS
@@ -28,3 +29,4 @@ docs/video/SparkMonitor-tribute-v3.mp4
 docs/video/SparkMonitor-tribute-v4.mp4
 docs/video/SparkMonitor-tribute-insert.mp4
 docs/video/SparkMonitor-tribute-standalone.mp4
+.v2c/

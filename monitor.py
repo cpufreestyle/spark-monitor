@@ -289,6 +289,12 @@ def generate_model_config(sm: dict, next_port: int, host_id: str = None) -> dict
     gpu_mem = "0.55" if "27b" in name_lower else "0.45"
     # SGLang 与已常驻的模型共享统一内存时 0.70 会叠爆（GB10 121G 实测），保守取值
     sglang_mem = "0.40"
+    # 混合架构（含 Mamba/线性注意力层，如 qwen3_5 系）的 KV/Mamba cache 按并发序列占块，
+    # GB10 上只够 ~174 块；vLLM 默认 max-num-seqs 256 会直接启动失败（2026-11-29 实测），
+    # 故统一上限 128 留余量。SGLang 对应参数是 --max-running-requests。
+    is_hybrid = "qwen3" in name_lower or "qwen3" in path_lower
+    vllm_extra = "--max-num-seqs 128" if is_hybrid else ""
+    sglang_extra = "--max-running-requests 128" if is_hybrid else ""
 
     backends = {}
     if gpu_vendor == "nvidia":
@@ -301,7 +307,7 @@ def generate_model_config(sm: dict, next_port: int, host_id: str = None) -> dict
                 f"--gpus all --network host -v {models_dir}:/models "
                 f"vllm/vllm-openai:latest --model {sm['full_path']} "
                 f"--host 0.0.0.0 --port {next_port} --trust-remote-code "
-                f"--max-model-len 32768 --gpu-memory-utilization {gpu_mem}"
+                f"--max-model-len 32768 --gpu-memory-utilization {gpu_mem} {vllm_extra}"
             ),
             "stop_cmd": f"docker stop -t 2 {container_name} 2>/dev/null; docker rm -f {container_name} 2>/dev/null; true",
             "status_cmd": (
@@ -324,7 +330,7 @@ def generate_model_config(sm: dict, next_port: int, host_id: str = None) -> dict
                     f"--gpus all --network host -v {models_dir}:/models "
                     f"lmsysorg/sglang:latest python3 -m sglang.launch_server "
                     f"--model-path {sm['full_path']} --host 0.0.0.0 --port {sglang_port} "
-                    f"--trust-remote-code --context-length 32768 --mem-fraction-static {sglang_mem}"
+                    f"--trust-remote-code --context-length 32768 --mem-fraction-static {sglang_mem} {sglang_extra}"
                 ),
                 "stop_cmd": f"docker stop -t 2 {sglang_container} 2>/dev/null; docker rm -f {sglang_container} 2>/dev/null; true",
                 "status_cmd": (
@@ -1273,10 +1279,12 @@ def test_inference(prompt: str, model: str = None) -> dict:
         # 截断过长 prompt 防止命令溢出
         prompt = prompt[:500]
         # 使用 base64 编码 prompt 避免 shell 注入
+        # 禁 thinking：Qwen3 系默认输出 reasoning 链，慢且占 token（2026-11-29 实测 2 tok/s 的元凶之一）
         payload = json.dumps({
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 100
+            "max_tokens": 100,
+            "chat_template_kwargs": {"enable_thinking": False}
         })
         b64_payload = base64.b64encode(payload.encode()).decode()
         cmd = (
@@ -1422,7 +1430,36 @@ def _launch_model(model_id: str, backend: str = None, action: str = "启动") ->
         if not launch_cmd.startswith("docker run"):
             launch_cmd = f"nohup {launch_cmd} > /tmp/{model_id}-{backend}.log 2>&1 &"
         exec_on(host_id, launch_cmd, timeout=15)
-        return {"success": True, "message": f"{action} {model_id} ({backend})...", "backend": backend, "host": host_id}
+
+        # 容器 up ≠ 引擎可用（权重加载/CUDA 编译需数分钟，架构不支持时秒死）。
+        # 采样 60s：期间每 10s 查一次引擎 /health，快速失败（如 pydantic 校验错）提前报错返回
+        port = backends[backend].get("port")
+        confirmed = False
+        if port:
+            for _ in range(6):
+                time.sleep(10)
+                code = exec_on(
+                    host_id,
+                    f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 3 http://127.0.0.1:{port}/health 2>/dev/null",
+                    timeout=8,
+                ).strip()
+                if code == "200":
+                    confirmed = True
+                    break
+                dead = exec_on(
+                    host_id,
+                    f"docker ps --filter name={backends[backend].get('container_name', model_id)} "
+                    f"--format '{{{{.Names}}}}' 2>/dev/null",
+                    timeout=8,
+                ).strip()
+                if not dead:
+                    return {"success": False, "error": f"{model_id} 容器已退出（常见原因：引擎不支持模型架构或参数非法），"
+                             f"日志: docker logs {backends[backend].get('container_name', model_id)}",
+                            "backend": backend, "host": host_id}
+        return {"success": True,
+                "message": (f"{action} {model_id} ({backend}) 成功，引擎已就绪" if confirmed
+                            else f"{action} {model_id} ({backend}) 已发出，模型加载中（未能在 60s 内确认 /health，大模型属正常）"),
+                "backend": backend, "host": host_id}
     except Exception as e:
         return {"success": False, "error": str(e)}
     finally:
