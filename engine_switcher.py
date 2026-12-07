@@ -15,6 +15,11 @@ import urllib.parse
 
 from ssh_utils import get_ssh_client, SSH_HOST, host_exec, primary_host_id, exec_on
 
+# Windows 控制台 / 重定向默认使用 GBK，统一改成 UTF-8 避免中文打印崩溃
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 # ============ 配置 ============
 HTTP_PORT = int(os.environ.get("SPARK_ENGINE_HTTP_PORT", "8889"))  # 避免与 monitor.py 冲突
 PRIMARY_HOST = primary_host_id()  # 主主机继续使用 ssh_utils 的主连接

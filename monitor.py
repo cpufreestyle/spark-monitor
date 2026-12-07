@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 import re
+import sys
 import threading
 import time
 import socketserver
@@ -42,6 +43,11 @@ from parsers import (  # 纯解析函数独立模块；保留本模块名以便�
     _parse_docker_section,
     _parse_native_procs,
 )
+
+# Windows 控制台 / 重定向默认使用 GBK，统一改成 UTF-8 避免中文与 emoji 打印崩溃
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 # ============ 多主机注册表 ============
 HOSTS = load_hosts_config()

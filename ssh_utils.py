@@ -25,7 +25,7 @@ def _load_dotenv():
     env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     if not os.path.exists(env_path):
         return
-    with open(env_path, "r") as f:
+    with open(env_path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#"):
@@ -259,7 +259,7 @@ def load_hosts_config() -> list:
     if not os.path.exists(HOSTS_CONFIG_PATH):
         return []
     try:
-        with open(HOSTS_CONFIG_PATH, "r") as f:
+        with open(HOSTS_CONFIG_PATH, "r", encoding="utf-8") as f:
             return json.load(f).get("hosts", [])
     except (json.JSONDecodeError, IOError) as e:
         print(f"[HOSTS] hosts.json 解析失败: {e}", flush=True)

@@ -63,7 +63,7 @@ def load_models_config() -> list:
         mt = os.path.getmtime(MODELS_CONFIG)
         if mt == _models_cache["mtime"]:
             return _models_cache["data"]
-        with open(MODELS_CONFIG, "r") as f:
+        with open(MODELS_CONFIG, "r", encoding="utf-8") as f:
             config = json.load(f)
         data = config.get("models", [])
         _models_cache["mtime"] = mt
@@ -74,7 +74,7 @@ def load_models_config() -> list:
         bak = MODELS_CONFIG + ".bak"
         if os.path.exists(bak):
             try:
-                with open(bak, "r") as f:
+                with open(bak, "r", encoding="utf-8") as f:
                     config = json.load(f)
                 print("[CONFIG] 已从备份恢复", flush=True)
                 return config.get("models", [])
@@ -100,7 +100,7 @@ def save_models_config(models: list, models_base_dir: str = None):
     }
     tmp_path = MODELS_CONFIG + ".tmp"
     try:
-        with open(tmp_path, "w") as f:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(config, f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())

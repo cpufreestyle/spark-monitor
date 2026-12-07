@@ -7,6 +7,8 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+monitor.out.log
+monitor.err.log
 
 # 备份文件
 *.bak
