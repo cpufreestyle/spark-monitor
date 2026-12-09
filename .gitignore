@@ -7,6 +7,7 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+.pytest_tmp/
 monitor.out.log
 monitor.err.log
 
