@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-11-30（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）→ `f4d3650`（DGX 只读自检脚本）→ `bd71831`（远端不可达降级：错误分类 + 指数熔断冷却）→ `4509768`（致敬图标 v3：金环 + 金属反光 + 波形放大）→ `3f5c6f8`（致敬宣传视频：本地克隆配音 + 8 分镜 + 字幕烧录）→ `94306dd`（健康检查/显存/解析层优化）→ `553987b`（致敬片插入模式）→ `64d0440`（HANDOFF 基线链与交付表补充）→ `1a6015c`（**§14/§16 全部改动入库**：Inkling 全链路——LoRA 适配 vLLM、量化对比、SR 训练、评测工具集，40 文件）→ `f5a6f95`（**项目从 macOS 迁移到 Windows**：UTF-8 兼容 + `scripts/start_monitor.ps1` 后台启动 + 远端切 gitee）· 工作树：干净（截至 `f5a6f95`；本次 §17 迁移记录待提交）· 运行环境：Windows，入口 `.venv\Scripts\python.exe`
+> 交接日期：2026-11-30（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）→ `f4d3650`（DGX 只读自检脚本）→ `bd71831`（远端不可达降级：错误分类 + 指数熔断冷却）→ `4509768`（致敬图标 v3：金环 + 金属反光 + 波形放大）→ `3f5c6f8`（致敬宣传视频：本地克隆配音 + 8 分镜 + 字幕烧录）→ `94306dd`（健康检查/显存/解析层优化）→ `553987b`（致敬片插入模式）→ `64d0440`（HANDOFF 基线链与交付表补充）→ `1a6015c`（**§14/§16 全部改动入库**：Inkling 全链路——LoRA 适配 vLLM、量化对比、SR 训练、评测工具集，40 文件）→ `f5a6f95`（**项目从 macOS 迁移到 Windows**：UTF-8 兼容 + `scripts/start_monitor.ps1` 后台启动 + 远端切 gitee）→ `77dd20e`（docs：§14/§16 状态更正 + §17 迁移记录）→ `d4cc327`（chore：gitignore `.pytest_tmp/`）· 工作树：仅 §17.4 待提交 · 运行环境：Windows，入口 `.venv\Scripts\python.exe`（面板已重启至迁移后代码，见 §17.4）
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -350,7 +350,7 @@ Mimosa 1.0.3 git 门禁对 commit 报的结构性误报（检测器对"变量构
 - amd395 主机仍未启用（§5）；`INKLING_MULTIMEM_AR` 只影响 v1 不影响本模型
 - 生产建议：llamacpp 后端可切换 Q4 GGUF（省 5.2G + 快 23%），Q8 留作最高质量备用
 
-## 17. 2026-12-09 本轮：环境迁移 macOS → Windows（`f5a6f95` 已入库，本节记录待提交）
+## 17. 2026-12-09 本轮：环境迁移 macOS → Windows（§17.1–17.3 已入库 `77dd20e`，§17.4 待提交）
 
 项目运行机器由原 DGX 配套的 Mac（`/Users/a1-6/AI Shared/repo/spark-monitor`）迁到本机 Windows（`D:\ai share\repo\spark-monitor`）。此前各节里的 `.venv/bin/python3`、`launchctl`、`~/Desktop/*.app`、Homebrew 等 macOS 口径**仅作历史记录保留**，当前实际执行请用 Windows 等价物。
 
@@ -363,10 +363,31 @@ Mimosa 1.0.3 git 门禁对 commit 报的结构性误报（检测器对"变量构
 - **venv**：`.venv`（Windows 布局，解释器 `.venv\Scripts\python.exe`；系统侧为 Python 3.13）。
 - **测试**：`153 passed`（命令见 §2，Windows 下必须带 `--basetemp=.pytest_tmp`，否则 pytest 收尾清理临时目录抛 `WinError 5`，用例本身全过）。
 - **远端**：`origin` = `https://gitee.com/cpufreestyle/spark-monitor.git`；`main` 与 `origin/main` 已同步（`0 0`）。
-- **工作树**：仅 `.workbuddy/`（本机工具目录，未跟踪、与业务无关）；`monitor.out.log` 已累积 33MB（已 gitignore，需要时手动清空，勿提交）。
+- **工作树**：仅 `.workbuddy/`（本机工具目录，未跟踪、与业务无关）；`monitor.out.log` 已 gitignore，勿提交。
+- **服务进程结构**：`start_monitor.ps1` 起的是 `.venv\Scripts\python.exe`（启动器 stub）→ fork 真解释器 `Python313\python.exe`（占 8888 干活）。`Get-Process` 会看到两个 `monitor.py` 进程，**这是单个服务的正常父子结构，不是重复实例**（曾误判为孤儿进程）。
 
 ### 17.3 待办（沿用 §5 / §14 / §16，均阻塞于本机可达范围之外的资源）
 1. **Inkling-2-Mini 实际推理**：仍待 vLLM 发布含 `inkling2_loop` 的镜像，届时 `--enable-lora --lora-modules` 挂载 `/home/Developer/spark/train/lora_ops_v4_vllm/`（§16.1）。
 2. **amd395 主机启用**（§5）：需该机 `.env` 凭据 + `config/hosts.json` `enabled=true`。
 3. **root 私钥归属**（§14.3）：需查 frps 服务端日志，该主机不在本机可达范围。
 4. 面板生产服务：如需在本机常驻，用 `scripts/start_monitor.ps1` 起，并按 §5 核对 `.env` 的 `SPARK_SSH_*` 指向可达的推理主机（原 DGX 是否仍在线未在本机验证）。
+
+### 17.4 2026-12-09 收尾：本机重启面板并验证 UTF-8 迁移生效（本节记录待提交）
+
+接手时在跑的还是 `f5a6f95`（12-07）之前的老服务（进程启动于 12-02），日志按 GBK 落盘。已重启到迁移后的代码并验证：
+
+| 步骤 | 结果 |
+|------|------|
+| 停旧进程 → 归档旧日志 | 33MB 旧 GBK 日志移至 `%TEMP%\spark-monitor.out.gbk-20261209-202659.log`（未删除，可回查；不进仓库） |
+| `scripts/start_monitor.ps1` 拉起 | 新进程对 20:27 启动；`Get-NetTCPConnection` 确认 8888 由真解释器子进程监听 |
+| 端点冒烟 | `/` 200（58982B）、`/api/status` 200、`/api/models` 200、`/api/history` 200、`/api/usage` 200 |
+| 降级链路（§7.7） | `/api/status` 返回 `last_error_kind=banner_missing` + 中文 hint + 冷却；DGX 不可达属预期 |
+| 日志编码 | 新 `monitor.out.log` 末尾字节 hex 为 `e9 87 8d e8 af 95`（"重试"）等 3 字节序列 → **UTF-8**，`f5a6f95` 的 `reconfigure` 修复确认生效 |
+
+**隔离实验（诊断该修复是否有效时做的，脚本在 `%TEMP%\spark-enc-test\`，未入库）**：同样经 `Start-Process -RedirectStandardOutput` 重定向，含 `sys.stdout.reconfigure(encoding="utf-8")` 的 `rec.py` 输出 UTF-8（`e8 bf 9e…`），不含的 `raw.py` 输出 GBK（`c1 ac…`）——证明 `monitor.py:47-50` 的做法在这条启动路径上确实有效。
+
+**排查过程中的两处自我纠正（供后续接手者避坑）**：
+1. 曾据"日志尾部 GBK 解码通顺"判定修复未生效 → 实为从字节中段截窗 + 终端 GBK 码页回显造成的误读；以 hex 首字节为准即可分辨。
+2. 曾把 stub + 真解释器的两个进程误判为孤儿重复实例（见 §17.2）。
+
+**仍未解决**：`SPARK_SSH_*` 指向的原 DGX 从本机不可达（`WinError 10053` 连接被中止），面板只能以熔断降级态运行；恢复监控需远端侧处理，不在本机范围。
