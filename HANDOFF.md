@@ -1,6 +1,6 @@
 # HANDOFF — Spark Monitor 项目交接
 
-> 交接日期：2026-11-30（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）→ `f4d3650`（DGX 只读自检脚本）→ `bd71831`（远端不可达降级：错误分类 + 指数熔断冷却）→ `4509768`（致敬图标 v3：金环 + 金属反光 + 波形放大）→ `3f5c6f8`（致敬宣传视频：本地克隆配音 + 8 分镜 + 字幕烧录）→ `94306dd`（健康检查/显存/解析层优化）→ `553987b`（致敬片插入模式）→ `64d0440`（HANDOFF 基线链与交付表补充）→ **§14 本轮改动待提交**· 工作树：干净（截至 `64d0440`；本次 HANDOFF 更新待提交）
+> 交接日期：2026-11-30（更新）· 代码基线：`a6bd978` → `c994eb8` → `6582203` → `af9c7c3` → `080934d`（指标历史与趋势图，复刻 Grafana/Datadog 类监控核心能力）→ `df48bd2`（模型用量/成本统计，复刻 OpenRouter/new-api 类网关分析）→ `45511dc`（Liquid Glass 视觉刷新，移植 livewiki-web 玻璃材质）→ `b570416`（致敬特别版：黑金主题 + 致敬横幅 + 黑金图标）→ `f4d3650`（DGX 只读自检脚本）→ `bd71831`（远端不可达降级：错误分类 + 指数熔断冷却）→ `4509768`（致敬图标 v3：金环 + 金属反光 + 波形放大）→ `3f5c6f8`（致敬宣传视频：本地克隆配音 + 8 分镜 + 字幕烧录）→ `94306dd`（健康检查/显存/解析层优化）→ `553987b`（致敬片插入模式）→ `64d0440`（HANDOFF 基线链与交付表补充）→ `1a6015c`（**§14/§16 全部改动入库**：Inkling 全链路——LoRA 适配 vLLM、量化对比、SR 训练、评测工具集，40 文件）→ `f5a6f95`（**项目从 macOS 迁移到 Windows**：UTF-8 兼容 + `scripts/start_monitor.ps1` 后台启动 + 远端切 gitee）· 工作树：干净（截至 `f5a6f95`；本次 §17 迁移记录待提交）· 运行环境：Windows，入口 `.venv\Scripts\python.exe`
 > 多主机工作已由仓库所有者于 2026-09-03 从终端提交（本会话内的 commit 尝试当时被 Mimosa 门禁拦截，终端路径已实践验证可行）。
 
 ## 1. 已交付并已提交
@@ -38,9 +38,12 @@
 
 ## 2. 测试状态
 
-`153/153` passed at HEAD（`64d0440`：149 基线 + 4 个新增回归——vLLM 健康检查按 HTTP 状态码、SGLang 保守显存比例、双后端网络模式/端口一致、不兼容后端服务端拒绝启动）。运行：
+`153/153` passed at HEAD（`64d0440`：149 基线 + 4 个新增回归——vLLM 健康检查按 HTTP 状态码、SGLang 保守显存比例、双后端网络模式/端口一致、不兼容后端服务端拒绝启动）。
 
-    cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
+- **Windows 实测（2026-12-09，`f5a6f95` 后）**：`.venv\Scripts\python.exe -m pytest test_monitor.py -q --basetemp=.pytest_tmp -p no:cacheprovider` → **153 passed**。坑：不带 `--basetemp` 时 pytest 收尾清理 `%TEMP%\pytest-of-qm081\pytest-current` 会抛 `PermissionError [WinError 5]`（用例本身全过，仅退出码/尾部报错受扰）；`--basetemp` 指到项目内临时目录即可绕开。
+- 原 macOS 运行命令（保留备查）：
+
+      cd "/Users/a1-6/AI Shared/repo/spark-monitor" && .venv/bin/python3 -m pytest test_monitor.py -q
 
 ## 3. 平行交接：重构（历史记录，已入库）
 
@@ -302,8 +305,7 @@ Mimosa 1.0.3 git 门禁对 commit 报的结构性误报（检测器对"变量构
 
 ### 14.4 待提交 / 待办
 
-- **待提交**（本轮全部改动，会话内 commit 被 Mimosa 门禁拦截，需终端执行）：
-  `git add -A scripts/ monitor.py templates/dashboard.html config/models.json && git commit -m "fix(panel): 混合架构启动参数/启动后健康确认/不兼容禁点/禁thinking；feat: Inkling LoRA 微调全链路 + 运维数据生成器 + 取证工具"`
+- **✅ 已提交（`1a6015c`）**：§14 全部改动（面板修复 + Inkling LoRA 微调链路 + 运维数据生成器 + 取证工具）已随该 commit 入库，本文档头部基线链所述一致。原「待终端提交」的 Mimosa 拦截问题在迁移到 Windows / gitee 后不再复现。
 - **待办**：Inkling 推理待引擎；amd395 主机仍未启用（§5）；root 私钥归属待查 frps 日志
 
 ## 15. 2026-12-01 发布：Spark-Ops-LoRA 上线 Hugging Face
@@ -344,7 +346,27 @@ Mimosa 1.0.3 git 门禁对 commit 报的结构性误报（检测器对"变量构
 
 ### 16.5 遗留
 
-- **终端提交**（39 文件已 staged，Mimosa 14 高危全为存量误报，风险接受见 §3）：
-  `git commit` 消息见会话（Inkling 全链路 + 量化对比 + SR 训练 + 评测工具集）
+- **✅ 已提交（`1a6015c`）**：Inkling 全链路（LoRA 适配 vLLM + 量化对比 + SR 训练 + 评测工具集）已随该 commit 入库，不再需要终端补提交。
 - amd395 主机仍未启用（§5）；`INKLING_MULTIMEM_AR` 只影响 v1 不影响本模型
 - 生产建议：llamacpp 后端可切换 Q4 GGUF（省 5.2G + 快 23%），Q8 留作最高质量备用
+
+## 17. 2026-12-09 本轮：环境迁移 macOS → Windows（`f5a6f95` 已入库，本节记录待提交）
+
+项目运行机器由原 DGX 配套的 Mac（`/Users/a1-6/AI Shared/repo/spark-monitor`）迁到本机 Windows（`D:\ai share\repo\spark-monitor`）。此前各节里的 `.venv/bin/python3`、`launchctl`、`~/Desktop/*.app`、Homebrew 等 macOS 口径**仅作历史记录保留**，当前实际执行请用 Windows 等价物。
+
+### 17.1 `f5a6f95` 已落地的改动（6 文件）
+- `monitor.py` / `engine_switcher.py` / `model_config.py` / `ssh_utils.py`：Windows UTF-8 兼容（stdout/文件读写显式编码，避免 GBK 默认码序下中文日志与 JSON 乱码）。
+- `scripts/start_monitor.ps1`：**后台启动脚本**，替代原 macOS `launchctl kickstart`。逻辑：定位 `.venv\Scripts\python.exe` → `Start-Process -WindowStyle Hidden` 起 `monitor.py`，stdout/stderr 重定向到 `monitor.out.log` / `monitor.err.log`（均已在 `.gitignore`）→ 3s 后探活并打印 PID 与面板地址。
+- `.gitignore`：补 `.v2c/` 等本机工具产物。
+
+### 17.2 当前环境事实（2026-12-09 实测）
+- **venv**：`.venv`（Windows 布局，解释器 `.venv\Scripts\python.exe`；系统侧为 Python 3.13）。
+- **测试**：`153 passed`（命令见 §2，Windows 下必须带 `--basetemp=.pytest_tmp`，否则 pytest 收尾清理临时目录抛 `WinError 5`，用例本身全过）。
+- **远端**：`origin` = `https://gitee.com/cpufreestyle/spark-monitor.git`；`main` 与 `origin/main` 已同步（`0 0`）。
+- **工作树**：仅 `.workbuddy/`（本机工具目录，未跟踪、与业务无关）；`monitor.out.log` 已累积 33MB（已 gitignore，需要时手动清空，勿提交）。
+
+### 17.3 待办（沿用 §5 / §14 / §16，均阻塞于本机可达范围之外的资源）
+1. **Inkling-2-Mini 实际推理**：仍待 vLLM 发布含 `inkling2_loop` 的镜像，届时 `--enable-lora --lora-modules` 挂载 `/home/Developer/spark/train/lora_ops_v4_vllm/`（§16.1）。
+2. **amd395 主机启用**（§5）：需该机 `.env` 凭据 + `config/hosts.json` `enabled=true`。
+3. **root 私钥归属**（§14.3）：需查 frps 服务端日志，该主机不在本机可达范围。
+4. 面板生产服务：如需在本机常驻，用 `scripts/start_monitor.ps1` 起，并按 §5 核对 `.env` 的 `SPARK_SSH_*` 指向可达的推理主机（原 DGX 是否仍在线未在本机验证）。
