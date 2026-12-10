@@ -53,7 +53,7 @@ def parse_gpu_amd(sections: dict, result: dict):
                 gpu["util"] = _to_num(str(cv))
             elif "memory activity" in lk:
                 gpu["mem_util"] = _to_num(str(cv))
-            elif "vram used memory" in lk:
+            elif "used memory" in lk:  # 真实 rocm-smi 键为 'VRAM Total Used Memory (B)'
                 gpu["mem_used"] = f"{_to_num(str(cv)) / 1024 ** 3:.1f}GB"
             elif "vram total memory" in lk:
                 gpu["mem_total"] = f"{_to_num(str(cv)) / 1024 ** 3:.1f}GB"

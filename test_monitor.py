@@ -359,6 +359,26 @@ class TestMultiHost:
         assert g["mem_used"].startswith("10.0")
         assert result["gpu_procs"][0]["name"] == "llama-server"
 
+    def test_parse_raw_amd_gpu_real_rocm_keys(self):
+        """真实 rocm-smi --showmeminfo vram --json 用的是 'VRAM Total Used Memory (B)'
+        / 'VRAM Total Memory (B)' 键名（非测试里的 'vram Used Memory'），采集层须能解析出已用显存。"""
+        gpu_json = json.dumps({
+            "card0": {
+                "Product Name": "AMD Radeon AI MAX+ 395",
+                "Temperature (Sensor edge) (C)": "47.0",
+                "GPU use (%)": "35",
+                "Memory Activity (%)": "20",
+                "VRAM Total Memory (B)": "51474051072",       # 47.98 GiB
+                "VRAM Total Used Memory (B)": "42949672960",  # 40 GiB
+            }
+        })
+        raw = ("===HOSTNAME===\namd-box\n===GPU_JSON===\n" + gpu_json
+               + "\n===GPU_PROC===\n" + json.dumps({"pids": []}) + "\n===END===\n")
+        g = parse_raw(raw)["gpu"]
+        assert g["name"] == "AMD Radeon AI MAX+ 395"
+        assert g["mem_used"].startswith("40.0"), g["mem_used"]   # 真实键名曾解析为 N/A
+        assert g["mem_total"].startswith("47.9"), g["mem_total"]
+
     def test_parse_raw_amd_missing_rocm(self):
         # rocm-smi 缺失时输出为空，GPU 保持默认占位且不抛异常
         result = parse_raw("===GPU_JSON===\n\n===GPU_PROC===\nnone\n===END===\n")
