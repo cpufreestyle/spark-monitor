@@ -671,14 +671,42 @@ class TestCheckLaunchSafety:
         ok, _ = _check_launch_safety("spark", self._model("8G"), "nvidia")
         assert ok is True
 
-    def test_non_nvidia_skips_gpu_check(self, monkeypatch):
-        called = {"gpu": False}
+    def test_amd_uses_rocm_not_nvidia(self, monkeypatch):
+        called = {"nvidia": False, "rocm": False}
         def fake(host, cmd, timeout=5):
             if "nvidia-smi" in cmd:
-                called["gpu"] = True
+                called["nvidia"] = True
+            if "rocm-smi" in cmd:
+                called["rocm"] = True
+                return json.dumps({"card0": {
+                    "VRAM Total Memory (B)": "120259084288",
+                    "VRAM Total Used Memory (B)": "10737418240",
+                }})
             return "128 100"
         monkeypatch.setattr("monitor.exec_on", fake)
         ok, _ = _check_launch_safety("amd395", self._model("8G"), "amd")
+        assert ok is True and called["rocm"] is True and called["nvidia"] is False
+
+    def test_amd_vram_over_90pct_blocks(self, monkeypatch):
+        def fake(host, cmd, timeout=5):
+            if "free -g" in cmd:
+                return "128 100"
+            return json.dumps({"card0": {
+                "VRAM Total Memory (B)": "120259084288",
+                "VRAM Total Used Memory (B)": "115000000000",  # >90%
+            }})
+        monkeypatch.setattr("monitor.exec_on", fake)
+        ok, err = _check_launch_safety("amd395", self._model("8G"), "amd")
+        assert ok is False and "GPU显存" in err
+
+    def test_none_skips_gpu_check(self, monkeypatch):
+        called = {"gpu": False}
+        def fake(host, cmd, timeout=5):
+            if "nvidia-smi" in cmd or "rocm-smi" in cmd:
+                called["gpu"] = True
+            return "128 100"
+        monkeypatch.setattr("monitor.exec_on", fake)
+        ok, _ = _check_launch_safety("amd395", self._model("8G"), "none")
         assert ok is True and called["gpu"] is False
 
 

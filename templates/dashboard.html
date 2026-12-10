@@ -407,7 +407,7 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
 <header>
     <div>
         <h1><span class="icon">⚡</span> Spark 服务器监控</h1>
-        <div class="subtitle" id="host-info">NVIDIA DGX Spark</div>
+        <div class="subtitle" id="host-info">连接中…</div>
         <div class="active-model-bar idle" id="active-model-bar">
             <span class="dot"></span>
             <span class="label">当前模型</span>
@@ -422,9 +422,9 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
 </header>
 
 <div class="tribute-banner" id="tribute-banner" role="note">
-    <span class="tb-icon">🧡</span>
+    <span class="tb-icon" id="tribute-icon">🧡</span>
     <span class="tb-text">
-        <b>致敬 黄仁勋</b> — NVIDIA 创始人与 CEO，把 GPU 计算带进 AI 时代的人。
+        <span id="tribute-main"><b>致敬 黄仁勋</b> — NVIDIA 创始人与 CEO，把 GPU 计算带进 AI 时代的人。</span>
         <span class="tb-sub">愿希望与你同行，好运常伴 🍀 · Spark Monitor 致敬特别版（黑金主题）</span>
     </span>
 </div>
@@ -453,7 +453,7 @@ td { padding:6px 5px; border-top:1px solid rgba(40,40,60,0.4); font-variant-nume
             </div>
             <div>
                 <div class="metric" style="font-size:16px;" id="gpu-mem">— / —</div>
-                <div class="metric-sub">显存 (GB10 统一内存)</div>
+                <div class="metric-sub" id="gpu-mem-label">显存</div>
             </div>
         </div>
     </div>
@@ -634,19 +634,38 @@ function updateSystemData(data, info) {
     const g = data.gpu||{};
     document.getElementById('gpu-name').textContent = g.name||'N/A';
     document.getElementById('gpu-idx').textContent = 'GPU ' + (g.index??0);
+
+    // 致敬横幅按 GPU 品牌切换（纯主题彩蛋，与监控数据无关）
+    const gName = (g.name||'').toLowerCase();
+    const tributeMain = document.getElementById('tribute-main');
+    const tributeIcon = document.getElementById('tribute-icon');
+    if (tributeMain) {
+        if (/amd|radeon|rocm/.test(gName)) {
+            tributeMain.innerHTML = '<b>致敬 AMD</b> — 苏姿丰与 ROCm 开源生态，让算力不再被单一架构垄断。';
+            if (tributeIcon) tributeIcon.textContent = '🖤';
+        } else {
+            tributeMain.innerHTML = '<b>致敬 黄仁勋</b> — NVIDIA 创始人与 CEO，把 GPU 计算带进 AI 时代的人。';
+            if (tributeIcon) tributeIcon.textContent = '🧡';
+        }
+    }
     document.getElementById('gpu-temp').textContent = intFmt(g.temp);
     document.getElementById('gpu-util').textContent = intFmt(g.util);
     document.getElementById('gpu-util-bar').style.width = (g.util||0)+'%';
     document.getElementById('gpu-util-bar').className = 'bar-fill '+barClass(g.util||0);
 
-    // GB10 unified memory: use system RAM
+    // 统一内存主机（GB10 / AI Max+ 等 APU）用系统 RAM，独立显卡用 GPU 显存字段
+    const gpuName = (g.name||'').toLowerCase();
+    const vramShared = /gb10|ai max|unified|apu|strix|krackan/.test(gpuName);
     const sysMem = data.mem||{};
-    if(sysMem.used!==undefined && sysMem.total!==undefined){
+    const memLabel = document.getElementById('gpu-mem-label');
+    if (vramShared && sysMem.used!==undefined && sysMem.total!==undefined) {
         const memUsedGB = (sysMem.used/1024).toFixed(1);
         const memTotalGB = (sysMem.total/1024).toFixed(1);
         document.getElementById('gpu-mem').textContent = memUsedGB+' / '+memTotalGB+' GB';
+        if (memLabel) memLabel.textContent = '显存 (统一内存)';
     } else {
         document.getElementById('gpu-mem').textContent = (g.mem_used||'—')+' / '+(g.mem_total||'—');
+        if (memLabel) memLabel.textContent = '显存';
     }
     document.getElementById('gpu-power').textContent = fmt(g.power,1);
 

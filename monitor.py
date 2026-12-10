@@ -1393,6 +1393,27 @@ def _check_launch_safety(host_id, model, gpu_vendor):
                         return False, f"GPU显存 {gpu_used:.0f}/{gpu_total:.0f} MiB (>90%)"
             except (ValueError, TypeError):
                 pass
+    elif gpu_vendor == "amd":
+        # AMD: rocm-smi JSON 报字节数，字段名在不同 ROCm 版本大小写不一，统一转小写匹配
+        gpu_out = exec_on(host_id, "rocm-smi --showmeminfo vram --json 2>/dev/null", timeout=5).strip()
+        if gpu_out:
+            try:
+                cards = json.loads(gpu_out)
+                for card in cards.values():
+                    if not isinstance(card, dict):
+                        continue
+                    used = total = 0
+                    for k, v in card.items():
+                        lk = k.lower()
+                        if "vram total used memory" in lk:
+                            used = _to_num(str(v))
+                        elif "vram total memory" in lk:
+                            total = _to_num(str(v))
+                    if total > 0 and used / total > 0.90:
+                        return False, f"GPU显存 {used / 1024**3:.1f}/{total / 1024**3:.1f} GiB (>90%)"
+                    break  # 只看第一张卡，与采集层一致
+            except (ValueError, TypeError, AttributeError):
+                pass
 
     return True, ""
 

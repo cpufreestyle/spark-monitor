@@ -8,7 +8,7 @@
       "gpu": "nvidia",
       "models_dir": "/home/Developer/spark/models",
       "credential_env": "SPARK_SSH",
-      "enabled": true
+      "enabled": false
     },
     {
       "id": "amd395",
