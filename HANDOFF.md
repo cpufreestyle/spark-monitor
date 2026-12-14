@@ -411,4 +411,4 @@ Mimosa 1.0.3 git 门禁对 commit 报的结构性误报（检测器对"变量构
 - 远端 `origin/main` 从 `1a6015c` 前进 6 个提交至 `c51dd61`（Windows UTF-8、AMD 采集/显存保护、DGX 主机暂时禁用、动态标签与品牌）。本地未提交改动先备份为 `.git/codex-backup-20261214-144828/` 与 stash `codex: sync 2026-12-14 preserve local work`，再快进合并并 `git stash pop`；HANDOFF 冲突按保留双方内容解决。
 - 验证：合并后配置 JSON 合法；`test_monitor.py` **156 passed**（含远端新增 AMD 3 项与本地修复后的端口唯一性）；修复本地 `config/models.json` 中 Q4 vLLM 与 Inkling SGLang 同时占用 8013 的回归，Q4 vLLM 端口及健康检查改为 8015。
 - 本地面板 `127.0.0.1:8888` 的 `/` 与 `/api/status` 均返回 HTTP 200；DGX 证据本次因 SSH 认证/握手失败未能重取，已在 §17.4 明确标注。
-- 提交与推送：见本轮结束后的最终 commit，仓库地址为 `https://gitee.com/cpufreestyle/spark-monitor`（最终 hash 将于推送后写入本节）。
+- 提交与推送：`b24f19f`（`sync: 合并远端 AMD/Windows 改动并更新交接`）已推送至 `origin/main`，`main` 与 `origin/main` 同为 `b24f19f`；仓库地址 https://gitee.com/cpufreestyle/spark-monitor
