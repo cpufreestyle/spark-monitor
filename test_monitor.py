@@ -1035,11 +1035,12 @@ class TestMonitorApiRouteContract:
     def test_post_test_route_passes_prompt_and_model(self, monkeypatch):
         calls = {}
         monkeypatch.setattr(monitor_mod, "test_inference",
-                            lambda prompt, model=None: calls.update(prompt=prompt, model=model) or {"ok": 1})
+                            lambda prompt, model=None, max_tokens=100: calls.update(
+                                prompt=prompt, model=model, max_tokens=max_tokens) or {"ok": 1})
         h = _mk_monitor_handler("/api/test")
         h._read_body = lambda: {"prompt": "hi", "model": "m1"}
         h.do_POST()
-        assert calls == {"prompt": "hi", "model": "m1"}
+        assert calls == {"prompt": "hi", "model": "m1", "max_tokens": 100}
 
     def test_post_unknown_service_restart_reports_error(self):
         h = _mk_monitor_handler("/api/service/whoami/restart")

@@ -390,4 +390,25 @@ Mimosa 1.0.3 git 门禁对 commit 报的结构性误报（检测器对"变量构
 1. 曾据"日志尾部 GBK 解码通顺"判定修复未生效 → 实为从字节中段截窗 + 终端 GBK 码页回显造成的误读；以 hex 首字节为准即可分辨。
 2. 曾把 stub + 真解释器的两个进程误判为孤儿重复实例（见 §17.2）。
 
-**仍未解决**：`SPARK_SSH_*` 指向的原 DGX 从本机不可达（`WinError 10053` 连接被中止），面板只能以熔断降级态运行；恢复监控需远端侧处理，不在本机范围。
+**2026-12-14 更正**：上一句只对 Windows 环境成立。当前 macOS 工作树复测时，从同一份 `.env` 发起 SSH 返回 `Authentication failed` / `Error reading SSH protocol banner`；本地面板 `127.0.0.1:8888` 仍返回 HTTP 200。故 DGX 本次属**凭据/通道待核对**，不能沿用旧结论“仅 WinError 10053 且不在本机范围”。重取 DGX 证据前不要改写下面 Qwen4 预部署状态为新进展。
+
+## 18. 魔搭云 GPU 接入（未开工，方案已定）
+
+- **路线一（算力）**：用户网页端开 A10 免费实例（24G，36h 免费，需绑阿里云）+ 开实例 SSH → SSH 信息发助手 → 配成 `hosts.json` 第三主机 `modelscope-a10`（走 `ssh_utils` 现成多主机通道，凭据按 §AGENTS 约定进 `.env`）→ 可跑训练/推理，解放 DGX
+- **路线二（免费推理）**：魔搭 API 4 万+ 模型每日免费调用，只需 API-Token，可接监控面板做备用推理通道，无需开实例
+- 用户未选择路线，等待凭据/Token
+
+### 18.1 2026-12-02 后续训练与 Qwen4 预部署（历史补记）
+
+- v5 训练：78 条数据、16 分钟，loss 1.225 / token acc 72.7%，产物 `output_v5/lora_adapter/` → `lora_ops_v5_vllm/`（192 张量），生产挂 v5。
+- 2026-12-04 在 `spark-a44d` 启动预下载 `RadixArk/Qwen4-35B-A3B-NVFP4`（46.9 GB，11 片）与 SGLang Qwen4 专版 ARM64 镜像 `lmsysorg/sglang@sha256:ee7b5f2e97a68a122f172f26bbb6bc76f7f3e505999f302059364fd4d44eefaf`，暂存 `~/spark/downloads/Qwen4-35B-A3B-NVFP4`。
+- **Qwen4 专用 LoRA 仍缺失**：§16 的 `ops-helper` 基座为 Inkling-2-Mini，模块映射不能复用于 Qwen4；迁移 Spark-Ops 能力需用原运维数据另训，不能只改 `adapter_config.json`。
+- 下载时记录：Inkling `:8014/health` 为 HTTP 200，Qwen4 未启动且未写入 `config/models.json`；预检可用统一内存约 58 GiB，但 Qwen4 NVFP4 光权重约 44 GiB，不能把下载期余量当作双服务启动预算。首次 GPU 验收先在非生产端口用短上下文分别验证基座与 LoRA，不通过则停止新实例并确认旧服务恢复。
+- **2026-12-14 重取证据失败**：SSH 认证/握手被拒，无法确认下载是否完成、镜像是否就绪及 `:8014` 当前状态；上述只作为 12-04 历史状态，不作为 12-14 live 状态。
+
+## 19. 2026-12-14 同步仓库（本轮）
+
+- 远端 `origin/main` 从 `1a6015c` 前进 6 个提交至 `c51dd61`（Windows UTF-8、AMD 采集/显存保护、DGX 主机暂时禁用、动态标签与品牌）。本地未提交改动先备份为 `.git/codex-backup-20261214-144828/` 与 stash `codex: sync 2026-12-14 preserve local work`，再快进合并并 `git stash pop`；HANDOFF 冲突按保留双方内容解决。
+- 验证：合并后配置 JSON 合法；`test_monitor.py` **156 passed**（含远端新增 AMD 3 项与本地修复后的端口唯一性）；修复本地 `config/models.json` 中 Q4 vLLM 与 Inkling SGLang 同时占用 8013 的回归，Q4 vLLM 端口及健康检查改为 8015。
+- 本地面板 `127.0.0.1:8888` 的 `/` 与 `/api/status` 均返回 HTTP 200；DGX 证据本次因 SSH 认证/握手失败未能重取，已在 §17.4 明确标注。
+- 提交与推送：见本轮结束后的最终 commit，仓库地址为 `https://gitee.com/cpufreestyle/spark-monitor`（最终 hash 将于推送后写入本节）。

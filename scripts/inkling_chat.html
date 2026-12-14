@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Inkling 运维助手</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#12161f; --panel2:#171c26; --line:#242b3a;
+    --text:#e6e9f0; --dim:#8b93a7; --accent:#4ade80; --accent2:#38bdf8; --err:#f87171;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  body{background:var(--bg); color:var(--text); font:14px/1.65 -apple-system,"PingFang SC","Segoe UI",sans-serif;
+       display:flex; flex-direction:column; height:100vh;}
+  header{padding:14px 20px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:12px;}
+  header h1{font-size:16px;}
+  header .sub{color:var(--dim); font-size:12px;}
+  header .dot{width:8px; height:8px; border-radius:50%; background:var(--dim); display:inline-block; margin-right:6px;}
+  header .dot.on{background:var(--accent);}
+  #log{flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:14px;}
+  .msg{max-width:78%; border-radius:12px; padding:10px 14px; white-space:pre-wrap; word-break:break-word;}
+  .user{align-self:flex-end; background:#1d4ed8; color:#fff; border-bottom-right-radius:4px;}
+  .bot{align-self:flex-start; background:var(--panel); border:1px solid var(--line); border-bottom-left-radius:4px;}
+  .meta{font-size:11px; color:var(--dim); margin-top:6px;}
+  .err{border-color:var(--err); color:var(--err);}
+  form{display:flex; gap:10px; padding:14px 20px; border-top:1px solid var(--line); background:var(--panel);}
+  input{flex:1; background:var(--panel2); border:1px solid var(--line); color:var(--text);
+        border-radius:10px; padding:11px 14px; font:inherit;}
+  input:focus{outline:none; border-color:var(--accent2);}
+  button{background:var(--accent); color:#052e16; border:none; border-radius:10px; padding:11px 22px;
+         font:600 14px/1 inherit; cursor:pointer;}
+  button:disabled{opacity:.5; cursor:not-allowed;}
+  .hint{color:var(--dim); font-size:12px; padding:0 20px 10px;}
+</style>
+</head>
+<body>
+<header>
+  <h1>Inkling 运维助手</h1>
+  <span class="sub">ops-helper LoRA · DGX Spark · <span id="st" class="dot"></span><span id="stTxt">检测中</span></span>
+</header>
+<div id="log"></div>
+<form id="f">
+  <input id="q" placeholder="问一个运维问题，如：GPU 100% 怎么排查" autocomplete="off" maxlength="500">
+  <button id="send">发送</button>
+</form>
+<div class="hint">链路：本页面 → 本机 monitor(8888) → SSH → DGX vLLM(8014, dspark+LoRA)。仅本机可访问。</div>
+<script>
+const log = document.getElementById("log");
+const form = document.getElementById("f");
+const input = document.getElementById("q");
+const sendBtn = document.getElementById("send");
+
+function add(cls, text, meta) {
+  const d = document.createElement("div");
+  d.className = "msg " + cls;
+  d.textContent = text;
+  if (meta) {
+    const m = document.createElement("div");
+    m.className = "meta";
+    m.textContent = meta;
+    d.appendChild(m);
+  }
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+  return d;
+}
+
+// 启动时探活
+(async () => {
+  const st = document.getElementById("st"), stTxt = document.getElementById("stTxt");
+  try {
+    const r = await fetch("/api/status", {signal: AbortSignal.timeout(6000)});
+    const d = await r.json();
+    const ok = d.status === "ok";
+    st.className = "dot" + (ok ? " on" : "");
+    stTxt.textContent = ok ? "在线" : "异常";
+  } catch (e) { stTxt.textContent = "离线"; }
+})();
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = input.value.trim();
+  if (!q) return;
+  input.value = "";
+  add("user", q);
+  sendBtn.disabled = true;
+  const bot = add("bot", "思考中…");
+  const t0 = Date.now();
+  try {
+    const body = JSON.stringify({prompt: q, model: "ops-helper", max_tokens: 400});
+    const r = await fetch("/api/test", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body, signal: AbortSignal.timeout(140000)
+    });
+    const d = await r.json();
+    const sec = ((Date.now() - t0) / 1000).toFixed(1);
+    if (d.success && d.response && d.response.trim()) {
+      bot.textContent = d.response.trim();
+      bot.appendChild(Object.assign(document.createElement("div"),
+        {className: "meta", textContent: `${sec}s · in ${d.input_tokens}/out ${d.output_tokens} tok · ${d.backend || ""}`}));
+    } else {
+      bot.className = "msg bot err";
+      bot.textContent = "失败: " + (d.error || "空回答（模型思考占满 token，可重试）");
+    }
+  } catch (err) {
+    bot.className = "msg bot err";
+    bot.textContent = "请求异常: " + err.message;
+  }
+  sendBtn.disabled = false;
+  input.focus();
+});
+input.focus();
+</script>
+</body>
+</html>

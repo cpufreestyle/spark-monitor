@@ -1268,8 +1268,8 @@ def get_service_log(service: str, lines: int = 50) -> dict:
         return {"success": False, "error": str(e)}
 
 
-def test_inference(prompt: str, model: str = None) -> dict:
-    """在服务器上测试推理（通过 LiteLLM 端口 4000）"""
+def test_inference(prompt: str, model: str = None, max_tokens: int = 100) -> dict:
+    """在服务器上测试推理（LiteLLM:4000 优先，不可用时直连 vLLM:8014）"""
     try:
         if not model:
             # 使用 LiteLLM 中第一个可用模型
@@ -1283,33 +1283,42 @@ def test_inference(prompt: str, model: str = None) -> dict:
         if not re.match(r'^[a-zA-Z0-9._/\-]+$', model):
             return {"success": False, "error": "无效的模型名称"}
         # 截断过长 prompt 防止命令溢出
-        prompt = prompt[:500]
-        # 使用 base64 编码 prompt 避免 shell 注入
+        prompt = prompt[:2000]
+        max_tokens = max(1, min(int(max_tokens), 2000))
+        # 使用 base64 编码 payload 避免 shell 注入
         # 禁 thinking：Qwen3 系默认输出 reasoning 链，慢且占 token（2026-11-29 实测 2 tok/s 的元凶之一）
         payload = json.dumps({
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 100,
+            "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": False}
         })
         b64_payload = base64.b64encode(payload.encode()).decode()
+        # 后端探测顺序：LiteLLM(4000) 存活则走它（统一入口/用量统计）；否则直连 vLLM(8014)
+        # （Inkling 现役服务是源码版 vLLM 直跑 8014，LiteLLM 不一定在线——2026-12-02 接入 Magpie 时补的 fallback）
+        probe = ssh_exec(
+            "curl -s -o /dev/null -w '%{http_code}' -m 3 http://127.0.0.1:4000/health/liveliness 2>/dev/null",
+            timeout=8).strip()
+        target_port = "4000" if probe == "200" else "8014"
         cmd = (
             f"echo '{b64_payload}' | base64 -d | "
-            f"curl -s -m 30 http://127.0.0.1:4000/v1/chat/completions "
+            f"curl -s -m 120 http://127.0.0.1:{target_port}/v1/chat/completions "
             f"-H 'Content-Type: application/json' -d @-"
         )
-        raw = ssh_exec(cmd, timeout=35)
+        raw = ssh_exec(cmd, timeout=130)
         data = json.loads(raw)
         if "error" in data:
             return {"success": False, "error": data["error"]}
-        text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        msg = data.get("choices", [{}])[0].get("message", {})
+        text = (msg.get("content") or msg.get("reasoning_content") or "")
         usage = data.get("usage", {})
         return {
             "success": True,
-            "response": text[:500],
+            "response": text[:2000],
             "input_tokens": usage.get("prompt_tokens", 0),
             "output_tokens": usage.get("completion_tokens", 0),
             "model": model,
+            "backend": f"litellm:{target_port}" if target_port == "4000" else "vllm-direct:8014",
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -1652,7 +1661,8 @@ class MonitorHandler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/api/test":
             prompt = body.get("prompt", "reply PONG") if isinstance(body, dict) else "reply PONG"
             model = body.get("model") if isinstance(body, dict) else None
-            result = test_inference(prompt, model=model)
+            max_tokens = body.get("max_tokens", 100) if isinstance(body, dict) else 100
+            result = test_inference(prompt, model=model, max_tokens=max_tokens)
             self._json_response(result, ensure_ascii=False)
 
         else:

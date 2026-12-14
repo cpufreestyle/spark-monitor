@@ -1,0 +1,24 @@
+[Unit]
+Description=Inkling vLLM (NVFP4 + dspark + ops-helper LoRA) on port 8014
+# 网络就绪后再启动
+After=network.target
+
+[Service]
+Type=simple
+# 直接 exec vLLM，不经 tmux/bash 中间层
+# gpu-memory-utilization 0.45: 1M 上下文硬需求（KV 19.41G）+ 训练共存平衡点（2026-12-03 实测：0.35 起不来——
+#   max seq len 1048576 需 19.41G KV，0.35 配额不足；0.45 ≈ 27G KV，1M 单请求可服务且给训练留 ~55G）
+ExecStart=/home/Developer/vllm/.venv/bin/vllm serve /home/Developer/spark/models/Inkling-2-Mini --host 0.0.0.0 --port 8014 --served-model-name inkling-2-mini --tensor-parallel-size 1 --max-model-len 1048576 --gpu-memory-utilization 0.45 --kv-cache-dtype fp8 --reasoning-parser inkling --enable-auto-tool-choice --tool-call-parser inkling --enable-lora --max-lora-rank 32 --lora-modules ops-helper=/home/Developer/spark/train/lora_ops_v5_vllm
+# 退出自动重启（崩溃/误杀自愈）；60s 冷却避免快速循环
+Restart=always
+RestartSec=60
+# 干净关闭给足时间（52G 权重卸载）
+TimeoutStopSec=120
+# 日志进 journald
+StandardOutput=journal
+StandardError=journal
+# 环境清理（防 CUDA 缓存异常）
+Environment=PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
+[Install]
+WantedBy=default.target

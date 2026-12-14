@@ -7,7 +7,7 @@ set -u
 
 VENV=/home/Developer/vllm/.venv
 MODEL=/home/Developer/spark/models/Inkling-2-Mini
-LORA_DIR=/home/Developer/spark/train/lora_ops_v4_vllm
+LORA_DIR=/home/Developer/spark/train/lora_ops_v5_vllm
 LOG=/tmp/vllm_inkling_lora.log
 PORT=8014
 SPEC='{"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic"}'

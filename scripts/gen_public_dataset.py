@@ -8,14 +8,16 @@ gen_public_dataset.py — 从训练数据生成可公开版本（脱敏）
   - 真实矿池名/币种 → 泛化（"某挖矿程序 stratum 协议"）
   - 具体端口 → 保留（技术教学价值，且非安全敏感）
   - 安全建议类文本（sudo -S 等）→ 保留（这是价值所在，无凭据值）
+用法: python3 gen_public_dataset.py [src.jsonl]  （默认 v4 种子集；v5 传 ops_train_v5 路径）
 输出: scripts/data/ops_train_public.jsonl
 """
 import json
 import re
+import sys
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-SRC = SCRIPT_DIR / "data" / "ops_train_seed.jsonl"
+SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else SCRIPT_DIR / "data" / "ops_train_seed.jsonl"
 OUT = SCRIPT_DIR / "data" / "ops_train_public.jsonl"
 
 RULES = [
@@ -23,6 +25,8 @@ RULES = [
     (r'amd395', '<SECOND_HOST>'),
     (r'nvdspk01', '<LEGACY_ACCOUNT>'),
     (r'xsuper', '<ACCOUNT_B>'),
+    # 本会话新增：v5 数据里的本机路径/会话标识
+    (r'/home/Developer', '/home/<ACCOUNT>'),
     # 矿池/币种名泛化（保留技术特征 stratum，去掉真实币种名）——先处理长短语，避免替换后语病
     (r'sparkminer——\u201c?Pearl \(PRL\) stratum miner\u201d?挖矿程序', '某 stratum 协议 GPU 挖矿程序'),
     (r"sparkminer——'Pearl \(PRL\) stratum miner'挖矿程序", '某 stratum 协议 GPU 挖矿程序'),
